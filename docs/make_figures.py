@@ -1,4 +1,5 @@
-"""Figures for heat-pump-model.md: `python -m docs.make_figures` (after model.validate)."""
+"""Figures for heat-pump-model.md: `python -m docs.make_figures [neep.xlsx]` (after model.validate)."""
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -56,6 +57,38 @@ def flow():
     print(b.round(2).to_string())
 
 
+def heat_at_speed(r):
+    r = r[r["heat"].notna()]
+    fig, ax = plt.subplots(figsize=(5, 4.6))
+    ax.plot([0, 20], [0, 20], color=MUTED, lw=1.5, ls=(0, (6, 4)))
+    ax.scatter(r["heat_kw"], r["heat_kw"] * np.exp(r["heat"]), s=42, color=BLUE, edgecolor="white", linewidth=1)
+    ticks = range(0, 17, 4)
+    ax.set(xlim=(0, 17), ylim=(0, 17), aspect="equal", xticks=ticks, yticks=ticks, xlabel="Measured heat, kW", ylabel="Predicted heat, kW",
+           title="Heat output from compressor speed, held out")
+    save(fig, "heat.png")
+
+
+def brands(path):
+    """Declared COP at 5 F and maximum output, one dot per ductless outdoor unit."""
+    from model.makers import MAX5, load_neep
+    d = load_neep(path)
+    d = d[d["type"] == "ductless"].assign(y=lambda d: [c[MAX5] for c in d["cop"]])
+    d = d[d["maker"] != "Other"]
+    order = d.groupby("maker")["y"].median().sort_values().index
+    fig, ax = plt.subplots(figsize=(7, 4.6))
+    rng = np.random.default_rng(0)
+    for i, m in enumerate(order):
+        y = d.loc[d["maker"] == m, "y"]
+        ax.scatter(y, i + rng.uniform(-0.2, 0.2, len(y)), s=36, color=BLUE, edgecolor="white", linewidth=1,
+                   label="One outdoor unit" if i == 0 else None)
+        ax.plot([y.median()] * 2, [i - 0.35, i + 0.35], color=ORANGE, lw=3, label="Brand median" if i == 0 else None)
+    ax.set_yticks(range(len(order)), order)
+    ax.grid(axis="y", visible=False)
+    ax.set(xlabel="Declared COP at 5 °F, maximum output", title="Units differ more within a brand than between brands")
+    ax.legend(loc="upper left", bbox_to_anchor=(0, -0.13), ncols=2)
+    save(fig, "brands.png")
+
+
 def errors(r):
     fig, ax = plt.subplots(figsize=(7, 4))
     for col, name, color in (("held_out", "Calibrated on the unit's other tests", BLUE),
@@ -66,7 +99,7 @@ def errors(r):
     ax.axvline(5, color=MUTED, lw=1.5, ls=(0, (6, 4)))
     ax.text(5.3, 3, "5% target", color=MUTED)
     ax.set(xlim=(0, 30), ylim=(0, 100), xlabel="COP error, %", ylabel="Share of tests within that error, %",
-           title="59% of held-out tests land within 5%")
+           title="56% of held-out tests land within 5%")
     ax.legend(loc="lower right")
     save(fig, "errors.png")
 
@@ -77,10 +110,10 @@ def by_unit(r):
     fig, ax = plt.subplots(figsize=(7, 4.3))
     ax.barh([f"{u} ({n[u]} tests)" for u in e.index], e, height=0.62, color=BLUE)
     for i, v in enumerate(e):
-        ax.text(v + 0.15, i, f"{v:.1f}", va="center")
+        ax.text(v + 0.15, i, f"{v:.1f}", va="center", bbox={"fc": "white", "ec": "none", "pad": 1}, zorder=3)
     ax.axvline(5, color=MUTED, lw=1.5, ls=(0, (6, 4)))
     ax.grid(axis="y", visible=False)
-    ax.set(xlabel="Mean held-out COP error, %", title="Six of 13 units come in under 5%")
+    ax.set(xlabel="Mean held-out COP error, %", title="Eight of 13 units come in under 5%")
     ax.text(5.15, 12.55, "5% target", color=MUTED)
     save(fig, "by_unit.png")
 
@@ -103,3 +136,6 @@ if __name__ == "__main__":
     errors(scores)
     by_unit(scores)
     operating_map()
+    heat_at_speed(scores)
+    if len(sys.argv) > 1:       # the NEEP list, see model/makers.py
+        brands(sys.argv[1])

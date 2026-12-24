@@ -21,6 +21,11 @@ def pressure(t_c):
     return np.exp(np.polyval(_C["ln_p"], t_c))
 
 
+def suction_density(t_evap_c):
+    """Vapour entering the compressor, kg/m3. Sets how much each revolution can move."""
+    return np.exp(np.polyval(_C["ln_rho_suction"], t_evap_c))
+
+
 def suction_enthalpy(t_evap_c):
     """Vapour entering the compressor, J/kg."""
     return np.polyval(_C["h_suction"], t_evap_c)
@@ -42,7 +47,8 @@ def _terms(t_evap_c, t_cond_c):
 
 
 def coolprop_table():
-    """Exact values on a grid: evaporating, condensing, suction h, liquid h, ideal work."""
+    """Exact values on a grid: evaporating, condensing, pressures, suction h, liquid h, ideal work,
+    suction density."""
     from CoolProp.CoolProp import PropsSI
     f = "R410A"
     te, tc = np.linspace(*T_EVAP_RANGE_C, 41), np.linspace(*T_COND_RANGE_C, 30)
@@ -52,15 +58,17 @@ def coolprop_table():
     s1 = PropsSI("S", "P", p1, "T", te + 273.15 + SUPERHEAT_K, f)
     h3 = PropsSI("H", "P", p2, "T", tc + 273.15 - SUBCOOLING_K, f)
     work = np.array([PropsSI("H", "P", p2, "S", np.full_like(p2, s), f) for s in s1]) - h1[:, None]
-    return te, tc, p1, p2, h1, h3, work
+    rho = PropsSI("D", "P", p1, "T", te + 273.15 + SUPERHEAT_K, f)
+    return te, tc, p1, p2, h1, h3, work, rho
 
 
 def main():
-    te, tc, p1, p2, h1, h3, work = coolprop_table()
+    te, tc, p1, p2, h1, h3, work, rho = coolprop_table()
     a, b = np.meshgrid(te, tc, indexing="ij")
     ok = b - a > 4
     out = {"ln_p": np.polyfit(np.r_[te, tc], np.log(np.r_[p1, p2]), 5),
-           "h_suction": np.polyfit(te, h1, 4), "h_liquid": np.polyfit(tc, h3, 5),
+           "h_suction": np.polyfit(te, h1, 4), "ln_rho_suction": np.polyfit(te, np.log(rho), 4),
+           "h_liquid": np.polyfit(tc, h3, 5),
            "work": np.linalg.lstsq(_terms(a[ok], b[ok]), work[ok], rcond=None)[0]}
     PATH.write_text(json.dumps({k: list(v) for k, v in out.items()}, indent=1) + "\n")
 

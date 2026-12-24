@@ -18,6 +18,7 @@ scipy = "^1.17.0"
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0.0"
 coolprop = "^8.0.0"
+openpyxl = "^3.1.0"
 
 
 [build-system]

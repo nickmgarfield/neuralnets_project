@@ -6,6 +6,7 @@ thermostat settings and a stove window. You make the changes by hand.
     python -m heating.plan --date 2026-01-24           # replay a past day
     python -m heating.plan --lat 44.xx --lon -69.xx    # live forecast (Open-Meteo)
     python -m heating.plan --date 2026-01-24 --stove 16-22   # price a specific burn
+    python -m heating.rates                            # CMP rates compared on your usage
     python -m heating.backtest                         # forecast accuracy, about 1 min
     python -m pytest tests
 
@@ -24,7 +25,8 @@ ASSUMED are generic. Dollar savings are model estimates until checked.
 
 1. Export meter data since March 2026 to `data/UsageData-<dates>.csv` (`timestamp,kwh`,
    same hour-ending labels as the existing files). Without it, the live forecast uses weather only.
-2. Set the electricity and wood prices. Wood price changes the stove advice most.
+2. Set `rate` in `house.toml` if you change CMP plans, and check prices each January and July.
+   Weigh ten typical splits and set `lb_per_piece`; it sets both stove heat and wood cost.
 3. Keep `data/house_log.csv`: stove times, setpoints, indoor temperature at 6am and 10pm.
 4. Coast test: on a cold, still night above 20 F with no stove, turn the heat pumps off for
    3 hours and note indoor temperature at the start and end. Then

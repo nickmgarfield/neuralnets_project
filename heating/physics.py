@@ -21,9 +21,24 @@ def c2f(c):
     return np.asarray(c, float) * 1.8 + 32
 
 
-def load_config(path=None):
+def load_config(path=None, month=1):
     path = path or Path(__file__).with_name("house.toml")
-    return tomllib.loads(Path(path).read_text())
+    cfg = tomllib.loads(Path(path).read_text())
+    cfg["prices"]["electricity"] = marginal_price(cfg, month)
+    return cfg
+
+
+def marginal_price(cfg, month, rate=None):
+    """$ for one more kWh; fixed charges don't affect daily decisions."""
+    p = cfg["prices"]
+    delivery = cfg["rates"][rate or p["rate"]]["winter" if month in (11, 12, 1, 2, 3, 4) else "summer"]
+    return (p["supply"] + delivery) * (1 + p["sales_tax"])
+
+
+def stove_kw(cfg):
+    """Steady heat to the room from the loading habit."""
+    s = cfg["stove"]
+    return s["pieces"] * s["lb_per_piece"] / s["interval_h"] * s["btu_per_lb"] * s["efficiency"] / 3412
 
 
 def cop(t_out_c, cfg):
@@ -34,7 +49,7 @@ def cop(t_out_c, cfg):
 def wood_price(cfg):
     """$ per kWh of heat delivered to the room."""
     p = cfg["prices"]
-    return p["wood_cord"] / (p["wood_mmbtu"] * KWH_PER_MMBTU * p["stove_efficiency"])
+    return p["wood_cord"] / (p["wood_mmbtu"] * KWH_PER_MMBTU * cfg["stove"]["efficiency"])
 
 
 def breakeven_f(cfg):
@@ -59,7 +74,7 @@ def stove_heat(n, start, hours, cfg):
     s = cfg["stove"]
     shape = [0.5] + [1.0] * (hours - 1) + [0.5 * (1 - i / s["coals_h"]) for i in range(s["coals_h"])]
     end = min(n, start + len(shape))
-    q[start:end] = np.array(shape[: end - start]) * s["heat_kw"]
+    q[start:end] = np.array(shape[: end - start]) * stove_kw(cfg)
     return q
 
 

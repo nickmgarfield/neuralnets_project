@@ -2,10 +2,26 @@
 # MEASURED = from your meter data. ASSUMED = generic number, please correct.
 
 [prices]
-electricity = 0.2655   # ASSUMED $/kWh, flat: CMP 2026 standard offer 12.72c + delivery 13.83c
-wood_cord   = 355.0    # ASSUMED Maine survey price, Aug 2026. Set 0 if you cut your own.
-wood_mmbtu  = 22.0     # gross heat per cord (state survey basis)
-stove_efficiency = 0.72
+rate = "electric_technology"   # or "seasonal_heat_pump", "rate_a"
+supply = 0.1363        # 2027 standard offer as reported by WMTW (2026: 0.1272)
+sales_tax = 0.055      # applies above 750 kWh/month, which your winters always exceed
+wood_cord  = 300.0     # yours
+wood_mmbtu = 22.0      # gross heat per cord (state survey basis)
+
+# CMP delivery, effective July 1 2026. Winter = November to April.
+[rates.electric_technology]    # CMP: set to end by Jan 31 2027 unless the PUC extends it
+fixed = 41.24
+winter = 0.088638
+summer = 0.088638
+[rates.seasonal_heat_pump]     # 12-month commitment
+fixed = 41.24
+winter = 0.003199
+summer = 0.249310
+[rates.rate_a]
+fixed = 27.37
+winter = 0.119590
+summer = 0.119590
+free_kwh = 50
 
 [house]
 latitude_sun  = 44.5   # generic central Maine, used only for sun angle
@@ -22,9 +38,13 @@ cop        = [1.4, 1.8, 2.3, 2.8, 3.4]
 low_load_factor  = 1.10  # inverter units do better below half output...
 high_load_factor = 0.80  # ...and worse flat out
 
-[stove]
-heat_kw = 5.0          # ASSUMED average output to the room
-coals_h = 2            # hours of tapering heat after the last load
+[stove]                # Vermont Castings Dauntless FlexBurn, no catalyst
+pieces = 3             # yours: 3 pieces every 1.5 hours
+interval_h = 1.5
+lb_per_piece = 4.0     # ASSUMED: weigh ten typical splits
+btu_per_lb = 6900      # air-dried hardwood, about 20% moisture
+efficiency = 0.60      # ASSUMED: lab rating is 77%; hot burning and door openings lose some
+coals_h = 2            # hours of tapering heat after the fire is let go
 reach   = 0.65         # ASSUMED share of the house's heat loss the stove can cover
 earliest_start = 6     # hours you are willing to tend it
 bedtime = 22

@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from heating.data import LAG_DAYS, TZ, features, load
-from heating.physics import c2f, hold, load_config, optimize, solve, stove_heat, thermostat
+from heating.physics import c2f, breakeven_f, hold, load_config, marginal_price, optimize, solve, stove_heat, thermostat
 from heating.plan import blocks, parse_open_meteo
 
 HOURS = (np.arange(24) + 6) % 24
@@ -70,3 +70,11 @@ def test_thermostat_is_not_raised_while_coasting_down_from_the_stove():
     r = solve(np.full(24, -10.0), np.zeros(24), HOURS, cfg, stove_heat(24, 3, 13, cfg))
     falling = np.diff(r["tin"], prepend=20.0) < 0
     assert thermostat(r, HOURS, cfg)[falling].max() <= cfg["comfort"]["usual"]
+
+
+def test_rates_and_breakeven():
+    cfg = load_config()
+    assert marginal_price(cfg, 1, "seasonal_heat_pump") < marginal_price(cfg, 1) < marginal_price(cfg, 7, "seasonal_heat_pump")
+    be = breakeven_f(cfg)
+    cfg["prices"]["electricity"] = marginal_price(cfg, 1, "seasonal_heat_pump")
+    assert breakeven_f(cfg) < be   # cheaper power makes wood worthwhile only in deeper cold

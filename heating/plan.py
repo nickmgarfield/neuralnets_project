@@ -59,7 +59,8 @@ def main(argv=None):
     ap.add_argument("--stove", help="force a window, e.g. 16-22, or 'none'")
     ap.add_argument("--config")
     a = ap.parse_args(argv)
-    cfg = load_config(a.config)
+    month = pd.Timestamp(a.date).month if a.date else pd.Timestamp.now(TZ).month
+    cfg = load_config(a.config, month)
     d = load()
     if a.date:
         start = pd.Timestamp(f"{a.date} 06:00", tz=TZ).tz_convert("UTC")
@@ -101,11 +102,14 @@ def main(argv=None):
 
     print("\nSTOVE")
     if length:
-        print(f"  Light at {clock(hours[i])}, last load to finish about {clock(hours[i] + length)}.")
+        print(f"  Light at {clock(hours[i])}, burn until about {clock(hours[i] + length)}, "
+              f"{round(length / cfg['stove']['interval_h'])} loads of {cfg['stove']['pieces']}.")
     else:
-        print("  Skip it.")
+        print("  Skip it on cost. Burn if you want the comfort.")
     be = breakeven_f(cfg)
-    print("  Wood beats the heat pumps " + ("at any temperature." if np.isinf(be) and be > 0 else f"below about {be:.0f} F."))
+    print("  Wood breaks even with the heat pumps " + ("at any temperature" if be == np.inf else
+          "at no temperature on this rate" if be == -np.inf else f"at about {be:.0f} F outside") +
+          ", if none of its heat is wasted.")
 
     print("\nTHERMOSTATS")
     for h0, h1, v in blocks(hours, thermostat(best, hours, cfg)):

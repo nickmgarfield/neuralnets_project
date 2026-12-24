@@ -78,3 +78,12 @@ def test_rates_and_breakeven():
     be = breakeven_f(cfg)
     cfg["prices"]["electricity"] = marginal_price(cfg, 1, "seasonal_heat_pump")
     assert breakeven_f(cfg) < be   # cheaper power makes wood worthwhile only in deeper cold
+
+
+def test_tighter_house_wastes_more_stove_heat():
+    from heating.sensitivity import evaluate
+    days = [(np.full(24, -8.0), np.zeros(24), HOURS)]
+    leaky, tight = load_config(), load_config()
+    tight["house"].update(ua_kw_per_c=0.08, time_constant_h=100.0)
+    a, b = evaluate(leaky, days), evaluate(tight, days)
+    assert b["used"] < a["used"] and b["every_night"] < a["every_night"]

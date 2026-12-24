@@ -7,6 +7,7 @@ thermostat settings and a stove window. You make the changes by hand.
     python -m heating.plan --lat 44.xx --lon -69.xx    # live forecast (Open-Meteo)
     python -m heating.plan --date 2026-01-24 --stove 16-22   # price a specific burn
     python -m heating.rates                            # CMP rates compared on your usage
+    python -m heating.sensitivity                      # house size x insulation: does the stove pay?
     python -m heating.backtest                         # forecast accuracy, about 1 min
     python -m pytest tests
 

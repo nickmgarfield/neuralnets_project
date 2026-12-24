@@ -1,3 +1,3 @@
-from .heat_pump import HeatPump, Operation
+from .heat_pump import Constants, HeatPump, Operation
 
-__all__ = ["HeatPump", "Operation"]
+__all__ = ["Constants", "HeatPump", "Operation"]

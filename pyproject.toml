@@ -13,6 +13,10 @@ ipykernel = "^7.2.0"
 matplotlib = "^3.10.8"
 meteostat = "^2.1.4"
 torch = "^2.11.0"
+scipy = "^1.17.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^9.0.0"
 
 
 [build-system]

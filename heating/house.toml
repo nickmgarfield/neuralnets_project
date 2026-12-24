@@ -1,0 +1,37 @@
+# Everything the planner assumes about the house. Temperatures in F, prices in $.
+# MEASURED = from your meter data. ASSUMED = generic number, please correct.
+
+[prices]
+electricity = 0.2655   # ASSUMED $/kWh, flat: CMP 2026 standard offer 12.72c + delivery 13.83c
+wood_cord   = 355.0    # ASSUMED Maine survey price, Aug 2026. Set 0 if you cut your own.
+wood_mmbtu  = 22.0     # gross heat per cord (state survey basis)
+stove_efficiency = 0.72
+
+[house]
+latitude_sun  = 44.5   # generic central Maine, used only for sun angle
+longitude_sun = -69.0
+ua_kw_per_c   = 0.20   # MEASURED slope x ASSUMED COP: see `python -m heating.backtest`
+time_constant_h = 40.0 # ASSUMED hours; how slowly the house cools. Coast test measures it.
+internal_gain_kw = 0.5 # ASSUMED people + appliances
+solar_gain_kw = 3.0    # ASSUMED heat through windows in full overhead-equivalent sun
+
+[heat_pumps]           # all three together
+max_heat_kw = 10.0     # ASSUMED total output
+cop_temp_f = [-10, 5, 17, 30, 47]          # ASSUMED curve, below catalog ratings
+cop        = [1.4, 1.8, 2.3, 2.8, 3.4]
+low_load_factor  = 1.10  # inverter units do better below half output...
+high_load_factor = 0.80  # ...and worse flat out
+
+[stove]
+heat_kw = 5.0          # ASSUMED average output to the room
+coals_h = 2            # hours of tapering heat after the last load
+reach   = 0.65         # ASSUMED share of the house's heat loss the stove can cover
+earliest_start = 6     # hours you are willing to tend it
+bedtime = 22
+min_hours = 3
+
+[comfort]
+usual    = 68          # the "do nothing" comparison setpoint
+awake    = [67, 74]    # allowed house temperature while up
+asleep   = [64, 72]
+wake_hour = 6

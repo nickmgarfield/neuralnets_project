@@ -64,7 +64,7 @@ def heat_at_speed(r):
     ax.scatter(r["heat_kw"], r["heat_kw"] * np.exp(r["heat"]), s=42, color=BLUE, edgecolor="white", linewidth=1)
     ticks = range(0, 17, 4)
     ax.set(xlim=(0, 17), ylim=(0, 17), aspect="equal", xticks=ticks, yticks=ticks, xlabel="Measured heat, kW", ylabel="Predicted heat, kW",
-           title="Heat output from compressor speed, held out")
+           title="Predicted against measured heat output")
     save(fig, "heat.png")
 
 
@@ -89,21 +89,6 @@ def brands(path):
     save(fig, "brands.png")
 
 
-def errors(r):
-    fig, ax = plt.subplots(figsize=(7, 4))
-    for col, name, color in (("held_out", "Calibrated on the unit's other tests", BLUE),
-                             ("ml_only", "Machine learning only, same tests", ORANGE),
-                             ("unseen", "Generic constants, unit never seen", AQUA)):
-        e = np.sort(np.abs(r[col].dropna())) * 100
-        ax.plot(e, np.arange(1, len(e) + 1) / len(e) * 100, color=color, label=name)
-    ax.axvline(5, color=MUTED, lw=1.5, ls=(0, (6, 4)))
-    ax.text(5.3, 3, "5% target", color=MUTED)
-    ax.set(xlim=(0, 30), ylim=(0, 100), xlabel="COP error, %", ylabel="Share of tests within that error, %",
-           title="56% of held-out tests land within 5%")
-    ax.legend(loc="lower right")
-    save(fig, "errors.png")
-
-
 def by_unit(r):
     e = r.groupby("unit")["held_out"].apply(lambda x: 100 * x.abs().mean()).sort_values(ascending=False)
     n = r.groupby("unit").size()
@@ -113,7 +98,7 @@ def by_unit(r):
         ax.text(v + 0.15, i, f"{v:.1f}", va="center", bbox={"fc": "white", "ec": "none", "pad": 1}, zorder=3)
     ax.axvline(5, color=MUTED, lw=1.5, ls=(0, (6, 4)))
     ax.grid(axis="y", visible=False)
-    ax.set(xlabel="Mean held-out COP error, %", title="Eight of 13 units come in under 5%")
+    ax.set(xlabel="Mean COP error, %", title="Eight of 13 units average under 5% COP error")
     ax.text(5.15, 12.55, "5% target", color=MUTED)
     save(fig, "by_unit.png")
 
@@ -124,7 +109,7 @@ def operating_map():
     for load, name, color in ((1.5, "1.5 kW", BLUE), (3.0, "3 kW", ORANGE), (None, "Flat out", AQUA)):
         ax.plot(t, hp.cop(t, load), color=color, label=name)
     ax.set(xlabel="Outdoor temperature, °C", ylabel="COP", ylim=(0, None),
-           title="Generic 6 kW unit: COP depends on load as well as temperature")
+           title="COP depends on load as well as temperature")
     ax.legend(title="Heat delivered", loc="upper left")
     save(fig, "map.png")
 
@@ -133,7 +118,6 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     scores = pd.read_csv(DATA / "validation.csv")
     flow()
-    errors(scores)
     by_unit(scores)
     operating_map()
     heat_at_speed(scores)

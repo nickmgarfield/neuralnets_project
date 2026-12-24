@@ -1,32 +1,34 @@
-# Predicting Heat Pump Output and Electricity Use in Cold Weather
+# Predicting the Heat Output and Electricity Use of Air-Source Heat Pumps in Cold Weather
 
-## BLUF
+## Bottom line up front (BLUF)
 
-We built an open-source model that predicts how much heat an air-source heat pump delivers and how much electricity it uses, for a given outdoor temperature and load. Against published laboratory measurements it had not been fitted to, it predicts heat output with a typical (median) error of 3% and efficiency within 4%.
+An air-source heat pump delivers less heat, and uses more electricity per unit of heat, as the weather gets colder. Data sheets report this at only a few temperatures. We built an open-source model that predicts both quantities at the temperatures and loads in between, and in colder weather. We tested it against published laboratory measurements.
 
-That accuracy requires calibrating the model to the specific heat pump. Three laboratory test points were enough. Manufacturer-declared ratings were less consistent and helped much less. Uncalibrated, the typical efficiency error is 8%. Knowing only the brand does not help.
+Once calibrated to a specific heat pump, the model predicts heat output with a median error of 3% and efficiency with a median error of 4%, in tests withheld from the calibration. Without calibration, the median efficiency error is 8%. Knowing the brand does not reduce it, because products from one manufacturer differ almost as much as products from different ones.
 
-The model represents steady operation in a laboratory. Installed systems usually perform worse.
+Calibrate the model with test data for the exact product. Expect an installed system to do worse than the model predicts, because the model describes steady operation in a laboratory.
 
 ## Introduction
 
-A heat pump's efficiency is its coefficient of performance (COP): heat delivered divided by electricity consumed. COP is not a fixed property of the machine. It falls as the weather gets colder, because the compressor must lift heat across a larger temperature difference. In modern variable-speed units it also depends on load, because running the compressor slowly lets the heat exchangers work closer to the air temperature.
+A heat pump heats a building by moving heat from the outdoor air to the indoor air. Its efficiency is the coefficient of performance (COP), the heat delivered divided by the electricity consumed. A COP of 3 means that 1 kWh of electricity delivers 3 kWh of heat.
 
-![COP against outdoor temperature at three loads](figures/map.png)
+COP is not a fixed property of the machine. It falls in cold weather because the compressor must raise the heat through a larger temperature difference. It also depends on load, the rate at which the building needs heat. Most modern units vary the speed of their compressor to match the load, and at low speed less heat crosses each heat exchanger. The refrigerant can then operate closer to the air temperatures, which reduces the compressor's work. For a typical unit at 47 °F (8 °C), our model gives a COP of 5.0 at a quarter of maximum output and 3.7 at full output (Figure 1).
 
-*Figure 1. Modelled COP of a typical 6 kW (20,000 Btu/h) unit. The bend near freezing is the effect of frost on the outdoor coil.*
+![COP rises with outdoor temperature and falls with load](figures/map.png)
 
-Maximum heat output falls in cold weather too, just as a building needs the most heat. Sizing equipment, estimating running cost and deciding when to use backup heat all require both quantities at conditions a data sheet does not list. Data sheets typically give a handful of points at 47, 17 and 5 °F (8, −8 and −15 °C).
+*Figure 1. COP depends on load as well as temperature. The curves are model predictions for a typical unit that delivers at most 6 kW at 47 °F. The bend near freezing is the effect of frost on the outdoor coil.*
 
-This paper describes a physics-based model that fills in the rest, and reports how accurate it is. We set a target of 5% error, and also asked whether one set of constants could serve all heat pumps, or at least all those of one brand.
+Maximum heat output also falls in cold weather, just as the building needs the most heat. An engineer who sizes a system, estimates its running cost or decides when to use backup heat therefore needs both COP and maximum output across the whole range of winter conditions. Data sheets rarely provide this. They usually list a few points at 47, 17 and 5 °F (8, −8 and −15 °C), and often omit the performance at part load.
+
+Can a simple physical model fill in the rest, and how much must it know about the particular machine? To find out, we modeled the refrigeration cycle with six adjustable constants and compared it with 218 laboratory tests. Our target was an error of 5%. The model meets that target for heat output on average, and for COP in the median test, but only when the constants are calibrated to the individual unit.
 
 ## Methods
 
-### Model
+### Refrigeration cycle model
 
-The model solves a steady vapour-compression refrigeration cycle. Refrigerant evaporates in the outdoor coil, absorbing heat. The compressor raises its pressure, and it condenses in the indoor coil, releasing that heat plus the compressor work.
+The model represents a vapor-compression cycle in steady operation. Refrigerant evaporates in the outdoor coil and absorbs heat from the air. The compressor raises its pressure and temperature. The refrigerant then condenses in the indoor coil, where it releases the absorbed heat plus the work of compression.
 
-**Coils.** Heat moves only if the refrigerant is colder than the outdoor air and hotter than the indoor air. The size of each gap depends on the heat transferred and the coil's conductance, $UA$:
+The first step is to find the temperatures at which the refrigerant evaporates and condenses. Heat flows only if the refrigerant is colder than the outdoor air in one coil and hotter than the indoor air in the other, and a larger heat flow requires a larger difference:
 
 ```math
 T_{evap} = T_{out} - \frac{Q - W}{UA_{out}}
@@ -34,112 +36,130 @@ T_{evap} = T_{out} - \frac{Q - W}{UA_{out}}
 T_{cond} = T_{in} + \frac{Q}{C_{air}\left(1 - e^{-UA_{in}/C_{air}}\right)}
 ```
 
-$Q$ is the heat delivered, $W$ is compressor power and $C_{air}$ is the heat capacity rate of the indoor airflow. Lower airflow raises the condensing temperature and the compressor work.
+Here $T_{out}$ and $T_{in}$ are the air temperatures, $Q$ is the heat output and $W$ is the compressor power, so $Q - W$ is the heat drawn from outdoors. $UA_{out}$ and $UA_{in}$ are the thermal conductances of the coils. $C_{air}$ is the heat capacity rate of the indoor air, its mass flow times its specific heat. If the indoor fan slows down, $C_{air}$ falls, the condensing temperature rises and the compressor must work harder.
 
-**Compressor.** An energy balance gives the refrigerant flow, $\dot m$. The power is the ideal (isentropic) work, $w_{ideal}$, times a loss factor that grows with the pressure ratio, $r$:
+The second step is to find the compressor power. An energy balance on the refrigerant gives its mass flow, $\dot m$, and the two temperatures give the ideal (isentropic) work per kilogram, $w_{ideal}$. The actual power is larger:
 
 ```math
-W = \dot m \, w_{ideal} \, a \left[1 + b\left(\frac{r}{6}\right)^3\right]
+W = \dot m \, w_{ideal} \; a\left[1 + b\left(\frac{r}{6}\right)^3\right]
 ```
 
-The pressure ratio term matters most in cold weather. In the test data, the refrigerant pumped per compressor revolution drops noticeably above a ratio of about 4 (Figure 2), which is consistent with gas leaking back or re-expanding inside the compressor. The cubic form is empirical.
+The ratio of condensing to evaporating pressure, $r$, rises as the outdoor temperature falls. The constants $a$ and $b$ describe the losses. In the median unit, 45% of the compressor's electricity becomes ideal work at a pressure ratio of 3, but only 28% at a ratio of 6. The cube is an empirical choice, and dividing by 6 only sets the scale of $b$.
 
-![Refrigerant flow per revolution against pressure ratio](figures/flow.png)
+The third step is to find the compressor speed, $N$, from the volume of refrigerant vapor that the compressor must draw in:
 
-*Figure 2. Refrigerant flow per compressor revolution, after correcting for gas density. Pressures are inferred using the model, not measured.*
+```math
+N \propto \frac{\dot m}{\rho}\left[1 + c\left(\frac{r}{6}\right)^3\right]
+```
 
-**Speed.** Compressor speed follows from the volume of gas it must move, with a similar loss term. Given a load, the model returns the speed and electricity needed. Given a speed, it returns the heat and electricity. Fans and electronics add a constant power draw.
+The density of the vapor entering the compressor is $\rho$, and the constant $c$ describes flow that is lost inside the compressor. The laboratory tests show why the loss term is needed. Above a pressure ratio of about 4, the refrigerant delivered per revolution declines even after correction for density (Figure 2). Internal leakage and re-expansion of trapped vapor would both have this effect.
 
-**Maximum output.** The top compressor speed is set by the manufacturer's controls, so it cannot be derived from physics. The model infers it from the maximum outputs on the data sheet, interpolates between them, and holds speed constant in colder weather.
+![Refrigerant flow per revolution declines at high pressure ratios](figures/flow.png)
 
-Six constants describe a unit: the two coil conductances, the loss coefficients $a$ and $b$, the equivalent speed loss, and the constant power draw. Refrigerant properties are for R-410A, from CoolProp [1].
+*Figure 2. A compressor delivers less refrigerant per revolution at high pressure ratios. Each point is one laboratory test, corrected for vapor density. The coil temperatures, and so the pressures, are inferred with the model.*
 
-### Data
+Electricity use is the compressor power plus a constant draw, $P_0$, for fans and electronics. The equations can be solved in either direction: from a load to the speed and electricity that it requires, or from a speed to the heat and electricity that result. The six constants that distinguish one unit from another are $UA_{out}$, $UA_{in}$, $a$, $b$, $c$ and $P_0$. The refrigerant is R-410A, with properties from the CoolProp library [1].
 
-We compiled 218 steady-state heating tests of 13 heat pump configurations from four laboratory reports, covering 64 °F down to −15 °F (18 to −26 °C).
+Maximum heat output needs one more piece of information. It depends on the highest speed that the manufacturer's controls allow, which physics cannot supply. We infer that speed from the maximum outputs on the data sheet, interpolate it between the listed temperatures, and hold it constant in colder weather.
 
-| Source | Equipment | Tests |
+### Test data
+
+We compiled 218 steady heating tests from four laboratory reports (Table 1). They cover 13 heat pump configurations, which we call units, at outdoor temperatures from 64 °F to −15 °F (18 to −26 °C). For ten of the units, the reports include the compressor speed. Those units provide 143 tests of heat output and electricity use at a known speed.
+
+*Table 1. Sources of the laboratory tests.*
+
+| Laboratory | Units tested | Tests |
 |---|---|---|
-| Oak Ridge National Laboratory [2] | 9 configurations, makers anonymous | 102 |
-| National Renewable Energy Laboratory [3] | Fujitsu 12RLS, Mitsubishi FE12NA | 66 |
+| Oak Ridge National Laboratory [2] | Nine, manufacturers not named | 102 |
+| National Renewable Energy Laboratory [3] | Fujitsu 12RLS and Mitsubishi FE12NA | 66 |
 | National Renewable Energy Laboratory [4] | Carrier 25VNA0 | 41 |
 | Oak Ridge National Laboratory [5] | Rheem cold-climate unit | 9 |
 
-Compressor speed was reported for 10 of the 13, giving 143 tests of heat output at a known speed. The laboratories differ on whether COP includes the indoor fan. The constant power term absorbs this within each unit, but its value should not be compared between sources.
+The reports differ on whether COP includes the electricity used by the indoor fan. This difference does not affect a calibrated prediction, because the constant draw $P_0$ absorbs it within each unit. It does add to the error of an uncalibrated one.
 
-To study brands we used manufacturer-declared ratings for 251 outdoor units from the Northeast Energy Efficiency Partnerships (NEEP) list of March 2018 [6]. These were not used to measure accuracy, because some are engineering estimates and not test results.
+Two further sources served as separate checks. Marsik et al. [6] measured 93 operating points on four units in Alaska, and we used them to test the uncalibrated model on independent data. The Northeast Energy Efficiency Partnerships (NEEP) publishes ratings declared by manufacturers, and its March 2018 list [7] gave us 251 distinct outdoor units with which to compare brands. Some declared ratings are engineering estimates, so we did not use them to judge the model's accuracy at ordinary conditions.
 
-### Calibration and validation
+### Calibration and error measurement
 
-Each unit's constants start at the median of all units and move only as far as its own data justify, so a few points are enough. We measured error in three situations:
+Calibration adjusts the six constants to fit a unit's own tests. Each constant starts at the median value for the other units and moves away from it only as far as the tests justify. This restraint allows a unit to be calibrated from only a few tests.
 
-- **Calibrated.** Fit the unit on its other tests, then predict the test left out. Repeats of a condition are left out together.
-- **Three points.** Fit only on maximum output at 47 and 17 °F and minimum output at 47 °F, then predict the unit's remaining tests. Ten units had all three points.
-- **Uncalibrated.** Use the median constants of the other 12 units.
+We measured accuracy with three amounts of information about a unit, and in every case we predicted only tests that had been withheld. For *calibrated* predictions, we fitted the constants to all of the unit's tests except those at one operating condition, predicted the omitted tests, and repeated this for each condition. For *three-point* predictions, we fitted them only to maximum output at 47 and 17 °F and minimum output at 47 °F, three standard rating tests that were available for ten units. For *uncalibrated* predictions, we used the median constants of the other 12 units. Errors are the size of the difference between prediction and measurement, relative to the measurement.
+
+We also compared the model with simpler alternatives. For COP, the alternative was a Gaussian process, a machine learning method that fits a smooth surface to the same tests without using any physics. For maximum output below 5 °F, it was a straight line through the two known points.
+
+To test the value of knowing the brand, we predicted the declared COP of each NEEP unit in two ways: from the typical constants of all other units of its type (ducted or ductless), and from those of its own brand. We also repeated the three-point calibration with declared ratings in place of laboratory tests.
 
 ## Results
 
-### Accuracy
+### Accuracy at conditions withheld from calibration
 
-| Prediction | Situation | Tests | Median error | Mean error | Within 5% |
+The calibrated model meets the 5% target for heat output on average, and for COP in the median test (Table 2). Calibration halves the median COP error of the uncalibrated model. The three-point result shows that much of this gain needs only a few tests: on the same 53 tests, the median error of the uncalibrated model was 10.7%. The three-point row should not be read as better than full calibration, because it covers fewer units and conditions.
+
+*Table 2. Error in predicting withheld laboratory tests.*
+
+| Predicted quantity | Given | Constants | Tests | Median error | Mean error |
 |---|---|---|---|---|---|
-| Heat output at a known speed | Calibrated | 143 | 2.9% | 4.6% | 73% |
-| Electricity at a known speed | Calibrated | 143 | 3.9% | 5.0% | 62% |
-| COP at a known load | Calibrated | 218 | 4.2% | 6.0% | 56% |
-| COP at a known load | Three points | 53 | 3.0% | 5.7% | 70% |
-| COP at a known load | Uncalibrated | 218 | 8.4% | 11.2% | 30% |
+| Heat output | Compressor speed | Calibrated | 143 | 2.9% | 4.6% |
+| Electricity use | Compressor speed | Calibrated | 143 | 3.9% | 5.0% |
+| COP | Heat output | Calibrated | 218 | 4.2% | 6.0% |
+| COP | Heat output | Three-point | 53 | 3.0% | 5.7% |
+| COP | Heat output | Uncalibrated | 218 | 8.4% | 11.2% |
 
-Heat output meets the 5% target on average. COP meets it for the median test but not the mean. The three-point row covers fewer units and tests, so it should not be read as better than full calibration.
+Predicted heat output follows the measurements from 1 to 16 kW, with an average bias below 1% (Figure 3).
 
-![Predicted against measured heat output](figures/heat.png)
+![Predicted heat output matches measured heat output](figures/heat.png)
 
-*Figure 3. Heat output predicted from compressor speed, for tests left out of the fit.*
+*Figure 3. Predicted heat output agrees with measurement from 1 to 16 kW. Each point is a test withheld from calibration. The dashed line marks perfect agreement.*
 
-Eight of the 13 units average under 5% COP error (Figure 4). Much of the remainder comes from a few tests: ten of the 218 contribute 54% of the total squared error. Some of these conflict with other tests of the same unit. One unit delivered 23,189 Btu/h in one test and 18,713 Btu/h in another at the same temperature and compressor speed. No model using these inputs could match both.
+The mean COP error exceeds the median because a few tests are predicted poorly. Eight of the 13 units have a mean error below 5% (Figure 4), while ten of the 218 tests account for 54% of the total squared error. Part of the cause is inconsistency in the measurements. For example, one unit delivered 6.8 kW in one test and 5.5 kW in another at the same outdoor temperature and compressor speed. A model that is given only those conditions cannot reproduce both results.
 
-![Mean COP error by unit](figures/by_unit.png)
+![Eight of 13 units have a mean COP error below 5%](figures/by_unit.png)
 
-*Figure 4. Mean COP error when each test is left out in turn.*
+*Figure 4. Eight of the 13 units meet the 5% target on average. Bars show the mean COP error of calibrated predictions.*
 
-Two comparisons put these figures in context. A machine learning model (Gaussian process) with the same inputs and tests had a mean COP error of 9.0%, against 6.0% for the physics model. On an independent set of 93 measurements of four units in Alaska [7], the uncalibrated model had a median error of 10.9%, in line with the uncalibrated result above.
+The physics improves the prediction. With the same tests, the Gaussian process had a mean COP error of 9.0%, compared with 6.0% for the calibrated cycle model. On the independent Alaskan measurements, the uncalibrated model had a median error of 10.9%, slightly above the 8.4% in Table 2. Users should therefore expect errors near 10% for a unit that has not been calibrated.
 
-### Colder than the data sheet
+### Maximum output below 5 °F
 
-We gave the model each unit's maximum output at 47 and 5 °F and predicted its maximum at −4 to −15 °F. Over 14 laboratory tests, the median error was 5%. Extending a straight line through the same two points gave 17%.
+The model can extend a data sheet to colder weather. We gave it each unit's maximum output at 47 and 5 °F and predicted the maximum at −4 to −15 °F (−20 to −26 °C). Over 14 laboratory tests, the median error was 5%, compared with 17% for a straight line. The line fails because most of these units speed up their compressors as the temperature falls to 5 °F and then have little speed in reserve. Output therefore drops more steeply below 5 °F than above it.
 
-On 60 manufacturer-declared ratings between 0 and −22 °F, the advantage was smaller. The model's median error was 7.8% against 6.8% for the straight line, though its mean error was lower (11% against 15%).
+On manufacturers' declared ratings, the advantage was smaller. For 60 ratings between 0 and −22 °F (−18 and −30 °C), the median error was 7.8% for the model and 6.8% for the line, but the mean error was 11% for the model and 15% for the line. The line is as good for a typical product, and the model is less likely to be badly wrong.
 
 ### Differences between units and brands
 
-Most of the uncalibrated error reflects real differences between machines. Fitting each unit individually removes 70% of the squared error.
+Most of the uncalibrated error reflects real differences between machines. Fitting the constants to each unit removes 70% of the squared error.
 
-Brand does not capture those differences. Among ductless units on the NEEP list, brand accounts for only 11 to 34% of the variation in COP and cold-weather output. The rest lies between models of the same brand (Figure 5). Predicting a unit from others of its brand gave a median COP error of 11.0%, against 11.6% using all units of its type, and did not reduce the squared error.
+Brand explains little of that difference. Among ductless units on the NEEP list, only 11 to 34% of the variation in COP and cold-weather output lies between brands, depending on the rating point. The rest lies between products of the same brand (Figure 5). Knowing the brand accordingly left predictions almost unchanged: the median COP error was 11.0% with the brand's typical constants and 11.6% with those of all units of the same type, and the squared error did not improve.
 
-![Declared COP at 5 °F by brand](figures/brands.png)
+![COP varies more within brands than between them](figures/brands.png)
 
-*Figure 5. Declared COP at 5 °F and maximum output for ductless units. The list only admits units with a COP of at least 1.75, so weaker products are missing and brand differences may be understated.*
+*Figure 5. COP varies more within a brand than between brands. Points are manufacturers' declared ratings for ductless units at 5 °F and maximum output.*
 
-Maximum output varies even more. At 5 °F, the middle 80% of units deliver between 47% and 87% of their 47 °F output.
+This comparison may understate the differences between brands. NEEP lists only units with a COP of at least 1.75 at 5 °F, so a brand's weakest products are missing.
+
+Declared ratings were also a poor substitute for laboratory tests in calibration. Calibrating each NEEP unit to three of its own ratings gave a median error of 11.5% on the others, almost the same as the 11.6% obtained without calibration. The three ratings are evidently not consistent enough with the rest to identify a unit's constants.
+
+Maximum output varies even more widely than COP. At 5 °F, the middle 80% of the listed units deliver between 47% and 87% of their output at 47 °F. A single default value would therefore be badly wrong for many products.
+
+### Limits of the model
+
+The model describes a clean, correctly installed unit in steady operation, and a real installation departs from this. Seven monitored homes averaged seasonal COPs of 1.1 to 2.3 [8], well below laboratory values. The authors of that study attribute the shortfall to low airflow, poor siting of the outdoor unit, and recovery from thermostat setbacks.
+
+Frost and cycling are represented only roughly. Near freezing, the model reduces COP by a fixed 5%, but in tests the change ranged from a 13% loss to a 14% gain. Humidity probably accounts for some of that range and is not an input. When the load is below the unit's minimum output, the compressor cycles on and off, and our estimate of the resulting loss rests on two measurements.
+
+The reported errors also have a boundary. We chose the form of the equations using the same laboratory tests that measured their accuracy, so errors for new units may be larger. All of the units use R-410A. Newer equipment with R-32 or R-454B needs its own refrigerant properties and validation.
 
 ## Conclusions
 
-**A calibrated physics model predicts heat output to within 5% on average, and COP to within 5% in the typical case.** Inconsistencies in the test data account for part of the remaining COP error.
+A steady-state cycle model with six constants predicts the heat output of a variable-speed heat pump to within 5% on average, and its COP to within 5% in the median test, provided that it is calibrated to the individual unit. One set of constants for all heat pumps roughly doubles the COP error, and a set for each brand is no real improvement.
 
-**Calibrate to the model number, not the brand.** In the laboratory data, three test points cut the median COP error from 10.7% to 3.0% on the same 53 tests. Declared ratings are less consistent, and on the NEEP list three points gave almost no improvement, so measured data is preferable where it exists.
+An engineer who uses the model should therefore supply two things. The first is COP for the exact product, preferably measured in a laboratory. Three such measurements were enough to bring the median error to 3%, whereas three manufacturer-declared ratings barely improved on the typical unit. The second is maximum output at the coldest temperatures on the data sheet, because it varies too much between products to assume.
 
-**Always supply the unit's maximum output in cold weather.** It varies too much between products for a default to be reliable.
+With that information, the model turns a few rated points into a complete map of performance, which can support equipment sizing, cost estimates and the scheduling of backup heat. The next step is to test it against metered homes, where the gap between laboratory and installed performance can be measured directly.
 
-The main limitations are:
+## Code and data
 
-- **Installed performance.** Seven monitored homes averaged seasonal COPs of 1.1 to 2.3 [8], below what laboratory results suggest. The authors point to low airflow, poor siting and recovery from thermostat setbacks.
-- **Frost.** The model applies a fixed average loss of about 5% near freezing. In tests the effect ranged from a 13% loss to a 14% gain in damp air, and humidity is not an input.
-- **Cycling.** Below minimum compressor speed, the efficiency loss rests on two measurements.
-- **Refrigerant.** Only R-410A equipment is covered. Newer R-32 and R-454B units need separate validation.
-- **Model form.** The equations were chosen using the same data that validated them, so errors on new units may be somewhat higher than reported here.
-
-The most useful next step is more laboratory data, especially from units the model predicts poorly.
-
-The equations are in `model/cycle.py`, the interface is in `model/heat_pump.py`, and the test data is in `model/data/`. Running `python -m model.validate` reproduces the laboratory results, and `python -m model.makers` reproduces the brand study.
+The equations are in `model/cycle.py`, the user interface is in `model/heat_pump.py` and the test data are in `model/data/`. `python -m model.validate` reproduces the laboratory results, and `python -m model.makers` reproduces the comparison of brands.
 
 ## References
 
@@ -148,6 +168,6 @@ The equations are in `model/cycle.py`, the interface is in `model/heat_pump.py`,
 3. Winkler (2011). *Laboratory Test Report for Fujitsu 12RLS and Mitsubishi FE12NA Mini-Split Heat Pumps*. NREL/TP-5500-52175. https://doi.org/10.2172/1219231
 4. Shoukas et al. (2022). *Performance Assessment of High Efficiency Variable Speed Air-Source Heat Pump in Cold Climate Applications*. NREL/TP-5500-80802. https://www.nrel.gov/docs/fy22osti/80802.pdf
 5. Kowalski and Munk (2024). *Residential Cold Climate Heat Pump Technology Challenge (Rheem)*. ORNL/TM-2024/3515. https://www.osti.gov/servlets/purl/2441057
-6. NEEP (2018). *Cold Climate Air-Source Heat Pump Specification Product Listing*. https://neep.org/sites/default/files/ColdClimateAir-SourceHeatPumpSpecificationProductListing-Updated3.28.18.xlsx
-7. Marsik et al. (2023). Empirical study of the effect of thermal loading on the heating efficiency of variable-speed air source heat pumps. *Sustainability* 15(3), 1880. https://doi.org/10.3390/su15031880
+6. Marsik et al. (2023). Empirical study of the effect of thermal loading on the heating efficiency of variable-speed air source heat pumps. *Sustainability* 15(3), 1880. https://doi.org/10.3390/su15031880
+7. NEEP (2018). *Cold Climate Air-Source Heat Pump Specification Product Listing*. https://neep.org/sites/default/files/ColdClimateAir-SourceHeatPumpSpecificationProductListing-Updated3.28.18.xlsx
 8. Williamson and Aldrich (2015). *Field Performance of Inverter-Driven Heat Pumps in Cold Climates*. https://docs.nlr.gov/docs/fy15osti/63913.pdf

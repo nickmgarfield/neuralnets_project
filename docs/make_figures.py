@@ -110,7 +110,6 @@ def draw_flow_per_revolution() -> None:
     for flow, color, label in ((others, _BLUE, "Nine other configurations"), (carrier, _ORANGE, "Carrier 25VNA0")):
         axes.scatter(flow["pressure_ratio"], flow["relative_flow"], color=color, label=label, **_DOT_STYLE)
     axes.set(
-        title="Flow per revolution falls as the pressure ratio climbs",
         xlabel="Pressure ratio across the compressor",
         ylabel="Flow per revolution, 1 = unit's\nmedian below a ratio of 5",
         ylim=(0, 1.6),
@@ -131,7 +130,6 @@ def draw_heat_predictions(results: pd.DataFrame) -> None:
     axes.plot(limits, limits, **_REFERENCE_LINE_STYLE)
     axes.scatter(measured_kw, predicted_kw, color=_BLUE, **_DOT_STYLE)
     axes.set(
-        title="Predicted against measured heat output",
         xlabel="Measured heat, kW",
         ylabel="Predicted heat, kW",
         xlim=limits,
@@ -159,27 +157,19 @@ def draw_error_by_unit(results: pd.DataFrame) -> None:
     axes.axvline(target, **_REFERENCE_LINE_STYLE)
     axes.text(target + 0.15, len(mean_errors) - 0.45, "5% target", color=_GRAY)
     axes.grid(axis="y", visible=False)
-    units_within_target = (mean_errors < target).sum()
-    axes.set(
-        title=f"{units_within_target} of {len(mean_errors)} units average under 5% COP error",
-        xlabel="Mean COP error, %",
-    )
+    axes.set(xlabel="Mean COP error, %")
     _save(figure, "by_unit.png")
 
 
 def draw_operating_map() -> None:
     """Draws COP against outdoor temperature at three loads."""
     heat_pump = HeatPump(nominal_heat_kw=6.0)
-    outdoor_temps_c = np.linspace(-25, 12, 200)
+    outdoor_temps_f = np.linspace(-13, 53, 200)
+    outdoor_temps_c = calibrate.fahrenheit_to_celsius(outdoor_temps_f)
     figure, axes = plt.subplots(figsize=(7, 4))
-    for load_kw, label, color in ((1.5, "1.5 kW", _BLUE), (3.0, "3 kW", _ORANGE), (np.inf, "Flat out", _AQUA)):
-        axes.plot(outdoor_temps_c, heat_pump.compute_cop(outdoor_temps_c, load_kw), color=color, label=label)
-    axes.set(
-        title="COP depends on load as well as temperature",
-        xlabel="Outdoor temperature, °C",
-        ylabel="COP",
-        ylim=(0, None),
-    )
+    for load_kw, label, color in ((1.5, "1.5 kW", _BLUE), (3.0, "3 kW", _ORANGE), (np.inf, "Maximum", _AQUA)):
+        axes.plot(outdoor_temps_f, heat_pump.compute_cop(outdoor_temps_c, load_kw), color=color, label=label)
+    axes.set(xlabel="Outdoor temperature, °F", ylabel="COP", ylim=(0, None))
     axes.legend(title="Heat delivered", loc="upper left")
     _save(figure, "map.png")
 
@@ -208,9 +198,7 @@ def draw_brands(neep_path: str) -> None:
         )
     axes.set_yticks(range(len(sorted_makers)), sorted_makers)
     axes.grid(axis="y", visible=False)
-    axes.set(
-        title="Units differ more within a brand than between brands", xlabel="Declared COP at 5 °F, maximum output"
-    )
+    axes.set(xlabel="Declared COP at 5 °F, maximum output")
     axes.legend(loc="upper left", bbox_to_anchor=(0, -0.13), ncols=2)
     _save(figure, "brands.png")
 

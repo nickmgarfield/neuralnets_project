@@ -1,86 +1,218 @@
-"""Fit the 13 lab-tested units and derive the generic constants: `python -m model.calibrate`"""
-from pathlib import Path
+"""Calibrates the model to laboratory tests of 13 heat pumps.
+
+Running `python -m model.calibrate` prints the constants of each unit, and the
+GENERIC_CONSTANTS and GENERIC_LOG_SPREAD used in heat_pump.py.
+"""
+
+import pathlib
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
-from .heat_pump import Constants, HeatPump
+from model.cycle import UnitConstants
+from model.heat_pump import HeatPump
 
-DATA = Path(__file__).parent / "data"
-W_PER_BTUH = 0.29307107
-M3H_PER_SCFM = 1.699011
+DATA_DIR = pathlib.Path(__file__).parent / "data"
 
-# Weak starting guess, from textbook ranges: 60 to 70% isentropic, coils a few kelvin from
-# the air at part load. Only used for the first pass over the units.
-START = Constants(0.15, 0.12, 1.3, 0.02, 0.05, 0.3)
-START_SPREAD = np.array([0.5, 0.5, 0.25, 0.8, 1.0, 1.0])
+_KW_PER_BTU_PER_H = 0.29307107e-3
+_M3_PER_H_PER_CFM = 1.699011
 
+# Low enough that no laboratory test counts as cycling.
+_NO_CYCLING_HEAT_FRACTION = 0.01
 
-def load_lab(steady_only=True):
-    """Lab tests in SI, with each unit's size and full airflow attached."""
-    d = pd.read_csv(DATA / "lab_heating_tests.csv", comment="#")
-    d["heat_kw"] = d["capacity_btuh"] * W_PER_BTUH / 1000
-    d["t_out_c"], d["t_in_c"] = (d["t_out_f"] - 32) / 1.8, (d["t_in_f"] - 32) / 1.8
-    d["airflow_m3h"] = d["airflow_scfm"] * M3H_PER_SCFM
-    mild = d[(d["steady"] == 1) & d["t_out_f"].between(40, 50)].groupby("unit")
-    d = d.join(mild.agg(max_heat_kw=("heat_kw", "max"), full_airflow=("airflow_m3h", "max")), on="unit")
-    d["airflow"] = d["airflow_m3h"] / d["full_airflow"]
-    return d[d["steady"] == 1].reset_index(drop=True) if steady_only else d
+# Rough textbook values, used only for the first pass over the units: 60 to 70%
+# isentropic efficiency, and coils a few kelvin from the air at part load.
+_TEXTBOOK_CONSTANTS = UnitConstants(
+    indoor_coil_conductance=0.15,
+    outdoor_coil_conductance=0.12,
+    work_factor=1.3,
+    standby_power=0.02,
+    work_loss=0.05,
+    flow_loss=0.3,
+)
+_TEXTBOOK_LOG_SPREAD = np.array([0.5, 0.5, 0.25, 0.8, 1.0, 1.0])
 
-
-def unit_of(g, constants=None):
-    """The HeatPump for one unit's rows, uncalibrated."""
-    r = g.iloc[0]
-    kw = {} if constants is None else {"constants": Constants(*constants)}
-    return HeatPump(float(r["max_heat_kw"]), airflow_m3h=float(r["full_airflow"]), min_load=0.01, **kw)
-
-
-def fit(g, prior, spread):
-    return unit_of(g).calibrated(g["t_out_c"].values, g["heat_kw"].values, g["cop"].values,
-                                 g["t_in_c"].values, g["airflow"].values, g["speed_hz"].values, prior, spread)
+# Calibrated units look more alike than they are, because each is pulled toward
+# the same prior. This widens the spread to compensate.
+_SPREAD_INFLATION = 1.2
+_LOG_SPREAD_LIMITS = (0.08, 1.0)
+_POPULATION_PASSES = 3
 
 
-def log_error(hp, g):
-    """ln(predicted / measured COP). Close to a fractional error when small."""
-    p = hp.steady_cop(g["heat_kw"].values, g["t_out_c"].values, g["t_in_c"].values, g["airflow"].values)
-    return np.log(p / g["cop"].values)
+class Population(NamedTuple):
+    """What a group of heat pumps has in common.
 
-
-def heat_error(hp, g):
-    """The same for heat output and electricity, given compressor speed. NaN without one."""
-    out = np.full((2, len(g)), np.nan)
-    m = g["speed_hz"].notna().values
-    if m.any():
-        s = g[m]
-        r = hp.at_speed(s["speed_hz"].values, s["t_out_c"].values, s["t_in_c"].values, s["airflow"].values)
-        out[0, m] = np.log(r.heat_kw / s["heat_kw"].values)
-        out[1, m] = np.log(r.power_kw * s["cop"].values / s["heat_kw"].values)
-    return out
-
-
-def population(d, passes=3):
-    """Median constants and their log-scale spread across units, plus each unit's fit.
-
-    Each unit is fitted with the current median as its prior, then the median is updated.
-    Only units with a measured compressor speed count toward flow_loss. The spread is widened 20% because fits shrunk toward a prior understate it.
+    Attributes:
+        constants: Median constants.
+        log_spread: Standard deviation of the logarithm of each constant.
+        heat_pumps: Calibrated heat pumps, by unit name.
     """
-    prior, spread = START, START_SPREAD
-    timed = d.groupby("unit")["speed_hz"].count() > 0
-    for _ in range(passes):
-        units = {u: fit(g, prior, spread) for u, g in d.groupby("unit")}
-        logs = np.log([hp.constants for hp in units.values()])
-        logs[~timed.loc[list(units)].values, -1] = np.nan
-        prior = Constants(*np.exp(np.nanmedian(logs, axis=0)))
-        spread = np.clip(1.2 * np.nanstd(logs, axis=0), 0.08, 1.0)
-    return prior, spread, units
+
+    constants: UnitConstants
+    log_spread: np.ndarray
+    heat_pumps: dict[str, HeatPump]
 
 
-def main():
-    prior, spread, units = population(load_lab())
-    table = pd.DataFrame({u: hp.constants._asdict() for u, hp in units.items()}).T
-    print(table.round(4).to_string())
-    print("\nGENERIC =", Constants(*(float(f"{v:.4g}") for v in prior)))
-    print("SPREAD  =", spread.round(2))
+def fahrenheit_to_celsius(temp_f):
+    """Converts a temperature from Fahrenheit to Celsius."""
+    return (temp_f - 32) / 1.8
+
+
+def load_lab_tests(steady_only: bool = True) -> pd.DataFrame:
+    """Loads the laboratory tests and converts them to SI units.
+
+    Args:
+        steady_only: Whether to leave out tests with frost, defrosting or faults.
+
+    Returns:
+        One row per test, including the nominal heat and full airflow of its unit.
+    """
+    tests = pd.read_csv(DATA_DIR / "lab_heating_tests.csv", comment="#")
+    tests["heat_kw"] = tests["heat_btuh"] * _KW_PER_BTU_PER_H
+    tests["outdoor_temp_c"] = fahrenheit_to_celsius(tests["outdoor_temp_f"])
+    tests["indoor_temp_c"] = fahrenheit_to_celsius(tests["indoor_temp_f"])
+    tests["airflow_m3_per_h"] = tests["airflow_scfm"] * _M3_PER_H_PER_CFM
+
+    is_steady = tests["steady"] == 1
+    is_near_nominal_temp = tests["outdoor_temp_f"].between(40, 50)
+    unit_sizes = (
+        tests[is_steady & is_near_nominal_temp]
+        .groupby("unit")
+        .agg(nominal_heat_kw=("heat_kw", "max"), full_airflow_m3_per_h=("airflow_m3_per_h", "max"))
+    )
+    tests = tests.join(unit_sizes, on="unit")
+    tests["airflow_fraction"] = tests["airflow_m3_per_h"] / tests["full_airflow_m3_per_h"]
+    return tests[is_steady].reset_index(drop=True) if steady_only else tests
+
+
+def create_heat_pump(unit_tests: pd.DataFrame, constants: UnitConstants) -> HeatPump:
+    """Creates a heat pump with the size of the tested unit and the given constants."""
+    unit = unit_tests.iloc[0]
+    return HeatPump(
+        nominal_heat_kw=float(unit["nominal_heat_kw"]),
+        full_airflow_m3_per_h=float(unit["full_airflow_m3_per_h"]),
+        min_heat_fraction=_NO_CYCLING_HEAT_FRACTION,
+        constants=constants,
+    )
+
+
+def calibrate_unit(unit_tests: pd.DataFrame, prior_constants: UnitConstants, prior_log_spread) -> HeatPump:
+    """Calibrates a heat pump to the tests of one unit."""
+    return create_heat_pump(unit_tests, prior_constants).calibrate_to_tests(
+        outdoor_temp_c=unit_tests["outdoor_temp_c"].to_numpy(),
+        heat_kw=unit_tests["heat_kw"].to_numpy(),
+        cop=unit_tests["cop"].to_numpy(),
+        indoor_temp_c=unit_tests["indoor_temp_c"].to_numpy(),
+        airflow_fraction=unit_tests["airflow_fraction"].to_numpy(),
+        speed=unit_tests["speed_hz"].to_numpy(),
+        prior_constants=prior_constants,
+        prior_log_spread=prior_log_spread,
+    )
+
+
+def compute_cop_errors(heat_pump: HeatPump, tests: pd.DataFrame) -> np.ndarray:
+    """Computes the error in COP at the measured heat output.
+
+    Args:
+        heat_pump: Heat pump to evaluate.
+        tests: Tests to compare it against.
+
+    Returns:
+        Logarithm of predicted over measured COP for each test. This is close to
+        the fractional error when small.
+    """
+    predicted_cop = heat_pump.compute_steady_cop(
+        tests["heat_kw"].to_numpy(),
+        tests["outdoor_temp_c"].to_numpy(),
+        tests["indoor_temp_c"].to_numpy(),
+        tests["airflow_fraction"].to_numpy(),
+    )
+    return np.log(predicted_cop / tests["cop"].to_numpy())
+
+
+def compute_heat_and_power_errors(heat_pump: HeatPump, tests: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Computes the errors in heat and electricity at the measured speed.
+
+    Args:
+        heat_pump: Heat pump to evaluate.
+        tests: Tests to compare it against.
+
+    Returns:
+        A tuple of the logarithm of predicted over measured heat, and the same for
+        electricity. NaN for tests without a measured compressor speed.
+    """
+    heat_errors = np.full(len(tests), np.nan)
+    power_errors = np.full(len(tests), np.nan)
+    has_speed = tests["speed_hz"].notna().to_numpy()
+    if has_speed.any():
+        tests = tests[has_speed]
+        predicted = heat_pump.run_at_speed(
+            tests["speed_hz"].to_numpy(),
+            tests["outdoor_temp_c"].to_numpy(),
+            tests["indoor_temp_c"].to_numpy(),
+            tests["airflow_fraction"].to_numpy(),
+        )
+        measured_heat_kw = tests["heat_kw"].to_numpy()
+        measured_power_kw = measured_heat_kw / tests["cop"].to_numpy()
+        heat_errors[has_speed] = np.log(predicted.heat_kw / measured_heat_kw)
+        power_errors[has_speed] = np.log(predicted.power_kw / measured_power_kw)
+    return heat_errors, power_errors
+
+
+def summarize_constants(log_constants: np.ndarray) -> tuple[UnitConstants, np.ndarray]:
+    """Computes the typical constants of a group and how much they vary.
+
+    Args:
+        log_constants: Logarithms of the constants, with one row per unit. NaN
+            values are ignored.
+
+    Returns:
+        A tuple of the median constants and their log spread.
+    """
+    constants = UnitConstants(*np.exp(np.nanmedian(log_constants, axis=0)))
+    log_spread = np.clip(_SPREAD_INFLATION * np.nanstd(log_constants, axis=0), *_LOG_SPREAD_LIMITS)
+    return constants, log_spread
+
+
+def calibrate_population(tests: pd.DataFrame) -> Population:
+    """Calibrates every unit, using what the units have in common as the prior.
+
+    The prior depends on the calibrated units and the units on the prior, so this
+    repeats both steps a few times.
+
+    Args:
+        tests: Tests of all the units.
+
+    Returns:
+        The typical constants, their spread and the calibrated units.
+    """
+    constants, log_spread = _TEXTBOOK_CONSTANTS, _TEXTBOOK_LOG_SPREAD
+    tests_by_unit = dict(list(tests.groupby("unit")))
+    has_speed = np.array([unit_tests["speed_hz"].notna().any() for unit_tests in tests_by_unit.values()])
+    flow_loss_column = UnitConstants._fields.index("flow_loss")
+    heat_pumps = {}
+    for _ in range(_POPULATION_PASSES):
+        heat_pumps = {
+            unit: calibrate_unit(unit_tests, constants, log_spread) for unit, unit_tests in tests_by_unit.items()
+        }
+        log_constants = np.log([heat_pump.constants for heat_pump in heat_pumps.values()])
+        # Flow loss only affects speed, so units without a measured speed say
+        # nothing about it.
+        log_constants[~has_speed, flow_loss_column] = np.nan
+        constants, log_spread = summarize_constants(log_constants)
+    return Population(constants, log_spread, heat_pumps)
+
+
+def main() -> None:
+    """Prints the constants of each unit and the typical values."""
+    population = calibrate_population(load_lab_tests())
+    constants_by_unit = {unit: heat_pump.constants._asdict() for unit, heat_pump in population.heat_pumps.items()}
+    print(pd.DataFrame(constants_by_unit).T.round(4).to_string())
+    print("\nGENERIC_CONSTANTS:")
+    for name, value in population.constants._asdict().items():
+        print(f"  {name} = {value:.4g}")
+    print("GENERIC_LOG_SPREAD:", population.log_spread.round(2))
 
 
 if __name__ == "__main__":

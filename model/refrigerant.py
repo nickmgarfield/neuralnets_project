@@ -1,76 +1,163 @@
-"""R-410A properties as small polynomials, so running the model doesn't need CoolProp.
+"""R-410A properties as polynomials, so the model does not need CoolProp.
 
-The coefficients in data/r410a.json were fitted to CoolProp [4 in heat_pump.py] over
-evaporating temperatures of -55 to 25 C and condensing temperatures of 10 to 68 C, with 5 K
-of superheat and 5 K of subcooling. Regenerate with `python -m model.refrigerant`; that
-step does need CoolProp. The tests compare the polynomials with CoolProp.
+The coefficients in data/r410a.json were fitted to CoolProp
+(https://doi.org/10.1021/ie4033999). Running `python -m model.refrigerant`
+regenerates them, and is the only step that needs CoolProp installed.
 """
+
 import json
-from pathlib import Path
+import pathlib
+from typing import NamedTuple
 
 import numpy as np
 
-PATH = Path(__file__).parent / "data" / "r410a.json"
-SUPERHEAT_K = SUBCOOLING_K = 5.0
-T_EVAP_RANGE_C, T_COND_RANGE_C = (-55.0, 25.0), (10.0, 68.0)
-_C = {k: np.array(v) for k, v in json.loads(PATH.read_text()).items()} if PATH.exists() else {}
+SUPERHEAT_K = 5.0
+SUBCOOLING_K = 5.0
+EVAPORATING_RANGE_C = (-55.0, 25.0)
+CONDENSING_RANGE_C = (10.0, 68.0)
+
+_CELSIUS_TO_KELVIN = 273.15
+_WORK_POLYNOMIAL_ORDER = 4
+_WORK_TEMP_SCALE_C = 50.0
+_COEFFICIENTS_PATH = pathlib.Path(__file__).parent / "data" / "r410a.json"
 
 
-def pressure(t_c):
-    """Saturation pressure, Pa."""
-    return np.exp(np.polyval(_C["ln_p"], t_c))
+def _load_coefficients() -> dict[str, np.ndarray]:
+    if not _COEFFICIENTS_PATH.exists():
+        return {}
+    coefficients = json.loads(_COEFFICIENTS_PATH.read_text(encoding="utf-8"))
+    return {name: np.array(values) for name, values in coefficients.items()}
 
 
-def suction_density(t_evap_c):
-    """Vapour entering the compressor, kg/m3. Sets how much each revolution can move."""
-    return np.exp(np.polyval(_C["ln_rho_suction"], t_evap_c))
+_COEFFICIENTS = _load_coefficients()
 
 
-def suction_enthalpy(t_evap_c):
-    """Vapour entering the compressor, J/kg."""
-    return np.polyval(_C["h_suction"], t_evap_c)
+class PropertyTable(NamedTuple):
+    """Exact refrigerant properties on a grid of temperatures.
+
+    Attributes:
+        evaporating_temps_c: Evaporating temperatures.
+        condensing_temps_c: Condensing temperatures.
+        evaporating_pressures: Saturation pressures while evaporating, Pa.
+        condensing_pressures: Saturation pressures while condensing, Pa.
+        suction_enthalpies: Vapour entering the compressor, J/kg.
+        liquid_enthalpies: Liquid leaving the condenser, J/kg.
+        suction_densities: Vapour entering the compressor, kg/m3.
+        isentropic_works: Ideal compression work, J/kg. Rows are evaporating
+            temperatures and columns are condensing temperatures.
+    """
+
+    evaporating_temps_c: np.ndarray
+    condensing_temps_c: np.ndarray
+    evaporating_pressures: np.ndarray
+    condensing_pressures: np.ndarray
+    suction_enthalpies: np.ndarray
+    liquid_enthalpies: np.ndarray
+    suction_densities: np.ndarray
+    isentropic_works: np.ndarray
 
 
-def liquid_enthalpy(t_cond_c):
-    """Liquid leaving the condenser, J/kg. Unchanged across the expansion valve."""
-    return np.polyval(_C["h_liquid"], t_cond_c)
+def saturation_pressure(temp_c):
+    """Returns the saturation pressure in Pa."""
+    return np.exp(np.polyval(_COEFFICIENTS["log_pressure"], temp_c))
 
 
-def isentropic_work(t_evap_c, t_cond_c):
-    """Ideal compression work, J/kg."""
-    return np.maximum(_terms(t_evap_c, t_cond_c) @ _C["work"], 0)
+def suction_density(evaporating_temp_c):
+    """Returns the density of vapour entering the compressor in kg/m3."""
+    return np.exp(np.polyval(_COEFFICIENTS["log_suction_density"], evaporating_temp_c))
 
 
-def _terms(t_evap_c, t_cond_c):
-    a, b = np.asarray(t_evap_c) / 50, np.asarray(t_cond_c) / 50
-    return np.stack([a ** i * b ** j for i in range(5) for j in range(5 - i)], -1)
+def suction_enthalpy(evaporating_temp_c):
+    """Returns the enthalpy of vapour entering the compressor in J/kg."""
+    return np.polyval(_COEFFICIENTS["suction_enthalpy"], evaporating_temp_c)
 
 
-def coolprop_table():
-    """Exact values on a grid: evaporating, condensing, pressures, suction h, liquid h, ideal work,
-    suction density."""
-    from CoolProp.CoolProp import PropsSI
-    f = "R410A"
-    te, tc = np.linspace(*T_EVAP_RANGE_C, 41), np.linspace(*T_COND_RANGE_C, 30)
-    p1 = PropsSI("P", "T", te + 273.15, "Q", 1, f)
-    p2 = PropsSI("P", "T", tc + 273.15, "Q", 0, f)
-    h1 = PropsSI("H", "P", p1, "T", te + 273.15 + SUPERHEAT_K, f)
-    s1 = PropsSI("S", "P", p1, "T", te + 273.15 + SUPERHEAT_K, f)
-    h3 = PropsSI("H", "P", p2, "T", tc + 273.15 - SUBCOOLING_K, f)
-    work = np.array([PropsSI("H", "P", p2, "S", np.full_like(p2, s), f) for s in s1]) - h1[:, None]
-    rho = PropsSI("D", "P", p1, "T", te + 273.15 + SUPERHEAT_K, f)
-    return te, tc, p1, p2, h1, h3, work, rho
+def liquid_enthalpy(condensing_temp_c):
+    """Returns the enthalpy of liquid leaving the condenser in J/kg."""
+    return np.polyval(_COEFFICIENTS["liquid_enthalpy"], condensing_temp_c)
 
 
-def main():
-    te, tc, p1, p2, h1, h3, work, rho = coolprop_table()
-    a, b = np.meshgrid(te, tc, indexing="ij")
-    ok = b - a > 4
-    out = {"ln_p": np.polyfit(np.r_[te, tc], np.log(np.r_[p1, p2]), 5),
-           "h_suction": np.polyfit(te, h1, 4), "ln_rho_suction": np.polyfit(te, np.log(rho), 4),
-           "h_liquid": np.polyfit(tc, h3, 5),
-           "work": np.linalg.lstsq(_terms(a[ok], b[ok]), work[ok], rcond=None)[0]}
-    PATH.write_text(json.dumps({k: list(v) for k, v in out.items()}, indent=1) + "\n")
+def isentropic_work(evaporating_temp_c, condensing_temp_c):
+    """Returns the ideal compression work in J/kg."""
+    terms = _work_polynomial_terms(evaporating_temp_c, condensing_temp_c)
+    return np.maximum(terms @ _COEFFICIENTS["isentropic_work"], 0)
+
+
+def _work_polynomial_terms(evaporating_temp_c, condensing_temp_c):
+    """Returns every product of powers up to the polynomial order."""
+    evaporating = np.asarray(evaporating_temp_c) / _WORK_TEMP_SCALE_C
+    condensing = np.asarray(condensing_temp_c) / _WORK_TEMP_SCALE_C
+    terms = [
+        evaporating**evaporating_power * condensing**condensing_power
+        for evaporating_power in range(_WORK_POLYNOMIAL_ORDER + 1)
+        for condensing_power in range(_WORK_POLYNOMIAL_ORDER + 1 - evaporating_power)
+    ]
+    return np.stack(terms, axis=-1)
+
+
+def compute_exact_properties() -> PropertyTable:
+    """Computes the properties that the polynomials approximate.
+
+    Returns:
+        Properties from CoolProp over the full temperature range.
+    """
+    # Optional dependency, needed only to regenerate or test the polynomials.
+    # pylint: disable-next=import-outside-toplevel
+    from CoolProp import CoolProp
+
+    def get(output, input_1, value_1, input_2, value_2):
+        return CoolProp.PropsSI(output, input_1, value_1, input_2, value_2, "R410A")
+
+    evaporating_temps_c = np.linspace(*EVAPORATING_RANGE_C, 41)
+    condensing_temps_c = np.linspace(*CONDENSING_RANGE_C, 30)
+    evaporating_temps_k = evaporating_temps_c + _CELSIUS_TO_KELVIN
+    condensing_temps_k = condensing_temps_c + _CELSIUS_TO_KELVIN
+
+    evaporating_pressures = get("P", "T", evaporating_temps_k, "Q", 1)
+    condensing_pressures = get("P", "T", condensing_temps_k, "Q", 0)
+    suction_state = ("P", evaporating_pressures, "T", evaporating_temps_k + SUPERHEAT_K)
+    suction_enthalpies = get("H", *suction_state)
+    discharge_enthalpies = np.array(
+        [
+            get("H", "P", condensing_pressures, "S", np.full_like(condensing_pressures, entropy))
+            for entropy in get("S", *suction_state)
+        ]
+    )
+    return PropertyTable(
+        evaporating_temps_c=evaporating_temps_c,
+        condensing_temps_c=condensing_temps_c,
+        evaporating_pressures=evaporating_pressures,
+        condensing_pressures=condensing_pressures,
+        suction_enthalpies=suction_enthalpies,
+        liquid_enthalpies=get("H", "P", condensing_pressures, "T", condensing_temps_k - SUBCOOLING_K),
+        suction_densities=get("D", *suction_state),
+        isentropic_works=discharge_enthalpies - suction_enthalpies[:, None],
+    )
+
+
+def main() -> None:
+    """Refits the polynomials and writes the coefficients file."""
+    table = compute_exact_properties()
+    evaporating_grid, condensing_grid = np.meshgrid(table.evaporating_temps_c, table.condensing_temps_c, indexing="ij")
+    is_realistic = condensing_grid - evaporating_grid > 4
+    work_coefficients = np.linalg.lstsq(
+        _work_polynomial_terms(evaporating_grid[is_realistic], condensing_grid[is_realistic]),
+        table.isentropic_works[is_realistic],
+        rcond=None,
+    )[0]
+    coefficients = {
+        "log_pressure": np.polyfit(
+            np.r_[table.evaporating_temps_c, table.condensing_temps_c],
+            np.log(np.r_[table.evaporating_pressures, table.condensing_pressures]),
+            5,
+        ),
+        "suction_enthalpy": np.polyfit(table.evaporating_temps_c, table.suction_enthalpies, 4),
+        "log_suction_density": np.polyfit(table.evaporating_temps_c, np.log(table.suction_densities), 4),
+        "liquid_enthalpy": np.polyfit(table.condensing_temps_c, table.liquid_enthalpies, 5),
+        "isentropic_work": work_coefficients,
+    }
+    serializable = {name: list(values) for name, values in coefficients.items()}
+    _COEFFICIENTS_PATH.write_text(json.dumps(serializable, indent=1) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

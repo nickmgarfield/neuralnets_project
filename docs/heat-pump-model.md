@@ -139,7 +139,7 @@ The main limitations are:
 
 The most useful next step is more laboratory data, especially from units the model predicts poorly.
 
-The model is in `model/heat_pump.py` and the test data in `model/data/`. Running `python -m model.validate` reproduces the laboratory results, and `python -m model.makers` reproduces the brand study.
+The equations are in `model/cycle.py`, the interface is in `model/heat_pump.py`, and the test data is in `model/data/`. Running `python -m model.validate` reproduces the laboratory results, and `python -m model.makers` reproduces the brand study.
 
 ## References
 

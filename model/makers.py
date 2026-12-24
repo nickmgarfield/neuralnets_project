@@ -1,177 +1,429 @@
-"""Does knowing the brand help? `python -m model.makers path/to/neep.xlsx`
+"""Tests whether knowing the brand of a heat pump improves predictions.
 
-Uses manufacturer-declared heat output and power for about 850 products, from NEEP's
-cold-climate heat pump list of March 2018. The file is not redistributed here. Get it from
+Usage: python -m model.makers path/to/neep.xlsx
+
+This uses heat output and power declared by manufacturers for about 850 products,
+from the cold-climate heat pump list of March 2018 published by Northeast Energy
+Efficiency Partnerships (NEEP). The file is not redistributed here:
 https://neep.org/sites/default/files/ColdClimateAir-SourceHeatPumpSpecificationProductListing-Updated3.28.18.xlsx
 
-NEEP warns that some values, the 5 F ones in particular, are the maker's engineering data
-and not standard or third-party tests. That makes them useful for comparing makers and for
-typical maximum output, not for judging the model's accuracy. Needs openpyxl; under a minute.
+NEEP warns that some values, especially at 5 F, are engineering data and not
+standard tests. They are used here to compare products, not to judge the accuracy
+of the model.
 """
+
+# pylint: disable=wrong-import-position
 import os
 
+# One thread per process is faster, because the processes run in parallel. This
+# must be set before importing NumPy.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import multiprocessing
 import re
 import sys
-from multiprocessing import Pool
-from types import SimpleNamespace
+from typing import NamedTuple
 
 import numpy as np
+import openpyxl
 import pandas as pd
 
-from .heat_pump import GENERIC, SPREAD, Constants, HeatPump
-from .validate import summary
+from model import calibrate
+from model.cycle import UnitConstants
+from model.heat_pump import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD, HeatPump
+from model.validate import extrapolate_line, format_error_table
 
-BTUH_PER_KW = 3412.14
-POINTS = [(47, "min"), (47, "rated"), (47, "max"), (17, "min"), (17, "rated"), (17, "max"), (5, "min"), (5, "max")]
-HEAT_COL, POWER_COL = (16, 17, 18, 26, 27, 28, 36, 38), (19, 20, 21, 29, 30, 31, 39, 41)
-COLDEST_T, COLDEST_HEAT = 53, 56            # optional lowest catalogued temperature
-T_OUT = (np.array([p[0] for p in POINTS]) - 32) / 1.8
-MAX47, MAX17, MAX5 = 2, 5, 7
-
-# First match wins. Midea builds units sold under other names, including some of Carrier's.
-MAKERS = [("midea", "Midea"), ("mitsubishi", "Mitsubishi"), ("fujitsu", "Fujitsu"), ("daikin", "Daikin"),
-          ("amana", "Daikin"), ("lg elec", "LG"), ("gree", "Gree"), ("samsung", "Samsung"),
-          ("panasonic", "Panasonic"), ("haier", "Haier"), ("trane", "Trane"), ("american standard", "Trane"),
-          ("lennox", "Lennox"), ("bryant", "Carrier"), ("carrier", "Carrier"), ("payne", "Carrier"),
-          ("international comfort", "Carrier")]
+_BTU_PER_H_PER_KW = 3412.14
+_INDOOR_TEMP_C = 21.1
 
 
-def number(v):
+class RatingPoint(NamedTuple):
+    """A condition at which every product is rated, and its spreadsheet columns."""
+
+    outdoor_temp_f: float
+    output: str
+    heat_column: int
+    power_column: int
+
+
+_RATING_POINTS = (
+    RatingPoint(47, "min", heat_column=16, power_column=19),
+    RatingPoint(47, "rated", heat_column=17, power_column=20),
+    RatingPoint(47, "max", heat_column=18, power_column=21),
+    RatingPoint(17, "min", heat_column=26, power_column=29),
+    RatingPoint(17, "rated", heat_column=27, power_column=30),
+    RatingPoint(17, "max", heat_column=28, power_column=31),
+    RatingPoint(5, "min", heat_column=36, power_column=39),
+    RatingPoint(5, "max", heat_column=38, power_column=41),
+)
+_RATING_TEMPS_F = np.array([point.outdoor_temp_f for point in _RATING_POINTS])
+_RATING_TEMPS_C = calibrate.fahrenheit_to_celsius(_RATING_TEMPS_F)
+
+# Positions in _RATING_POINTS.
+_MIN_47F, _MAX_47F, _MIN_17F, _MAX_17F, _MIN_5F, _MAX_5F = 0, 2, 3, 5, 6, 7
+_DATA_SHEET_POINTS = [_MIN_47F, _MAX_47F, _MAX_17F]
+
+# Other spreadsheet columns.
+_FIRST_DATA_ROW = 8
+_MANUFACTURER_COLUMN = 0
+_BRAND_COLUMN = 1
+_OUTDOOR_MODEL_COLUMN = 5
+_CONFIGURATION_COLUMN = 12
+_COLDEST_TEMP_COLUMN = 53
+_COLDEST_HEAT_COLUMN = 56
+
+# Text to look for in the manufacturer and brand. The first match wins. Midea
+# builds units sold under other names, including some of Carrier's.
+_MAKER_BY_KEYWORD = {
+    "midea": "Midea",
+    "mitsubishi": "Mitsubishi",
+    "fujitsu": "Fujitsu",
+    "daikin": "Daikin",
+    "amana": "Daikin",
+    "lg elec": "LG",
+    "gree": "Gree",
+    "samsung": "Samsung",
+    "panasonic": "Panasonic",
+    "haier": "Haier",
+    "trane": "Trane",
+    "american standard": "Trane",
+    "lennox": "Lennox",
+    "bryant": "Carrier",
+    "carrier": "Carrier",
+    "payne": "Carrier",
+    "international comfort": "Carrier",
+}
+
+# A brand needs this many other units before its typical constants are used.
+_MIN_SIBLINGS = 3
+# Weight of the typical unit of the type when averaging a brand, counted in units.
+_TYPE_WEIGHT = 2
+_POPULATION_PASSES = 2
+_BOOTSTRAP_SAMPLES = 2000
+
+
+class Product(NamedTuple):
+    """Declared performance of one outdoor unit, in the order of _RATING_POINTS."""
+
+    maker: str
+    unit_type: str
+    outdoor_model: str
+    heat_kw: np.ndarray
+    cop: np.ndarray
+    coldest_temp_f: float
+    coldest_heat_kw: float
+
+
+class CalibrationTask(NamedTuple):
+    """Arguments for calibrating one product in a worker process."""
+
+    product: Product
+    prior_constants: UnitConstants
+    prior_log_spread: np.ndarray
+
+
+def load_products(path: str) -> list[Product]:
+    """Loads the NEEP list and keeps one entry per distinct outdoor unit.
+
+    Args:
+        path: Path of the spreadsheet.
+
+    Returns:
+        Products with plausible ratings, sorted by maker.
+    """
+    sheet = openpyxl.load_workbook(path, data_only=True).worksheets[0]
+    all_products = [
+        _parse_product(row)
+        for row in sheet.iter_rows(min_row=_FIRST_DATA_ROW, values_only=True)
+        if row[_MANUFACTURER_COLUMN] and row[_OUTDOOR_MODEL_COLUMN]
+    ]
+    plausible = [product for product in all_products if _is_plausible(product)]
+    products = _remove_duplicate_ratings(_select_typical_pairings(plausible))
+    print(f"{len(all_products)} products, {len(all_products) - len(plausible)} dropped as implausible")
+    print(f"{len(products)} distinct outdoor units")
+    return products
+
+
+def _parse_product(row: tuple) -> Product:
+    name = f"{row[_MANUFACTURER_COLUMN]} {row[_BRAND_COLUMN] or ''}".lower()
+    maker = next((maker for keyword, maker in _MAKER_BY_KEYWORD.items() if keyword in name), "Other")
+    heat_kw = np.array([_parse_number(row[point.heat_column]) for point in _RATING_POINTS]) / _BTU_PER_H_PER_KW
+    power_kw = np.array([_parse_number(row[point.power_column]) for point in _RATING_POINTS])
+    return Product(
+        maker=maker,
+        unit_type="ducted" if "central" in str(row[_CONFIGURATION_COLUMN]).lower() else "ductless",
+        outdoor_model=re.sub(r"[^A-Z0-9]", "", str(row[_OUTDOOR_MODEL_COLUMN]).upper()),
+        heat_kw=heat_kw,
+        cop=heat_kw / power_kw,
+        coldest_temp_f=_parse_number(row[_COLDEST_TEMP_COLUMN]),
+        coldest_heat_kw=_parse_number(row[_COLDEST_HEAT_COLUMN]) / _BTU_PER_H_PER_KW,
+    )
+
+
+def _parse_number(value) -> float:
     try:
-        return float(v)
+        return float(value)
     except (TypeError, ValueError):
         return np.nan
 
 
-def load_neep(path):
-    """One row per distinct outdoor unit: maker, type, heat (kW) and COP at the eight POINTS."""
-    import openpyxl
-    rows = []
-    for r in list(openpyxl.load_workbook(path, data_only=True).worksheets[0].iter_rows(values_only=True))[7:]:
-        if not r[0] or not r[5]:
+def _is_plausible(product: Product) -> bool:
+    """Checks for impossible COPs, and heat outputs in the wrong order."""
+    heat_kw, cop = product.heat_kw, product.cop
+    rounding = 1.001
+    return bool(
+        np.all((cop > 0.9) & (cop < 9))
+        and heat_kw[_MIN_47F] <= rounding * heat_kw[_MAX_47F]
+        and heat_kw[_MIN_17F] <= rounding * heat_kw[_MAX_17F]
+        and heat_kw[_MIN_5F] <= rounding * heat_kw[_MAX_5F]
+        and heat_kw[_MAX_5F] <= 1.1 * heat_kw[_MAX_47F]
+    )
+
+
+def _select_typical_pairings(products: list[Product]) -> list[Product]:
+    """Keeps the most typical indoor unit for each outdoor unit."""
+    pairings_by_unit = {}
+    for product in products:
+        pairings_by_unit.setdefault((product.maker, product.outdoor_model), []).append(product)
+
+    typical_products = []
+    for pairings in pairings_by_unit.values():
+        log_cops = np.log([product.cop for product in pairings])
+        distances = np.abs(log_cops - np.median(log_cops, axis=0)).sum(axis=1)
+        typical_products.append(pairings[distances.argmin()])
+    return typical_products
+
+
+def _remove_duplicate_ratings(products: list[Product]) -> list[Product]:
+    """Keeps one of each set of identical ratings, which are rebadged units."""
+    product_by_rating = {}
+    for product in sorted(products, key=lambda product: product.maker):
+        rating = (*product.heat_kw.round(1), *product.cop.round(1))
+        product_by_rating.setdefault(rating, product)
+    return list(product_by_rating.values())
+
+
+def _create_heat_pump(product: Product, constants: UnitConstants = GENERIC_CONSTANTS) -> HeatPump:
+    return HeatPump(
+        nominal_heat_kw=product.heat_kw[_MAX_47F],
+        min_heat_fraction=0.01,
+        constants=constants,
+        shutoff_temp_c=-60.0,
+        has_frost_losses=False,
+    )
+
+
+def _compute_cop_errors(product: Product, constants: UnitConstants) -> np.ndarray:
+    """Returns the logarithm of predicted over declared COP at each point."""
+    heat_pump = _create_heat_pump(product, constants)
+    predicted_cop = heat_pump.compute_steady_cop(product.heat_kw, _RATING_TEMPS_C, _INDOOR_TEMP_C)
+    return np.log(predicted_cop / product.cop)
+
+
+def _calibrate(task: CalibrationTask, points) -> UnitConstants:
+    product = task.product
+    heat_pump = _create_heat_pump(product).calibrate_to_tests(
+        outdoor_temp_c=_RATING_TEMPS_C[points],
+        heat_kw=product.heat_kw[points],
+        cop=product.cop[points],
+        indoor_temp_c=_INDOOR_TEMP_C,
+        prior_constants=task.prior_constants,
+        prior_log_spread=task.prior_log_spread,
+    )
+    return heat_pump.constants
+
+
+def _fit_log_constants(task: CalibrationTask) -> np.ndarray:
+    """Calibrates a product to all of its ratings."""
+    return np.log(_calibrate(task, slice(None)))
+
+
+def _compute_three_point_errors(task: CalibrationTask) -> np.ndarray:
+    """Calibrates a product to three ratings and predicts the others."""
+    errors = _compute_cop_errors(task.product, _calibrate(task, _DATA_SHEET_POINTS))
+    errors[_DATA_SHEET_POINTS] = np.nan
+    return errors
+
+
+def _compute_group_errors(products: list[Product], log_constants: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Predicts each product from other products like it.
+
+    Args:
+        products: All products.
+        log_constants: Logarithms of the fitted constants, one row per product.
+
+    Returns:
+        A tuple of the errors using the typical constants of the type of unit, and
+        using those of the brand. The latter are NaN for brands with few units.
+    """
+    makers = np.array([product.maker for product in products])
+    unit_types = np.array([product.unit_type for product in products])
+    type_errors, brand_errors = [], []
+    for index, product in enumerate(products):
+        is_same_type = unit_types == product.unit_type
+        is_same_type[index] = False
+        type_constants = np.median(log_constants[is_same_type], axis=0)
+        type_errors.append(_compute_cop_errors(product, UnitConstants(*np.exp(type_constants))))
+
+        siblings = log_constants[is_same_type & (makers == product.maker)]
+        if len(siblings) < _MIN_SIBLINGS:
+            brand_errors.append(np.full(len(_RATING_POINTS), np.nan))
             continue
-        name = f"{r[0]} {r[1] or ''}".lower()
-        heat = np.array([number(r[i]) for i in HEAT_COL]) / BTUH_PER_KW
-        power = np.array([number(r[i]) for i in POWER_COL])
-        rows.append({"maker": next((v for k, v in MAKERS if k in name), "Other"),
-                     "type": "ducted" if "central" in str(r[12]).lower() else "ductless",
-                     "outdoor": re.sub(r"[^A-Z0-9]", "", str(r[5]).upper()), "heat": heat, "cop": heat / power,
-                     "coldest_f": number(r[COLDEST_T]), "coldest_heat": number(r[COLDEST_HEAT]) / BTUH_PER_KW})
-    d = pd.DataFrame(rows)
-    q, c = np.stack(d["heat"]), np.stack(d["cop"])
-    # Entries that can't be right: impossible COPs, minimum above maximum, more heat at 5 F than 47 F.
-    ok = ((c > 0.9) & (c < 9)).all(1) & (q[:, 0] <= 1.001 * q[:, 2]) & (q[:, 3] <= 1.001 * q[:, 5]) \
-        & (q[:, 6] <= 1.001 * q[:, 7]) & (q[:, 7] <= 1.1 * q[:, 2])
-    print(f"{len(d)} products, {(~ok).sum()} dropped as implausible")
-    d = d[ok].reset_index(drop=True)
-    # One indoor-unit pairing per outdoor unit (the most typical), then one per identical rating (rebadges).
-    log_c = np.log(np.stack(d["cop"]))
-    keep = [i[np.abs(log_c[i] - np.median(log_c[i], 0)).sum(1).argmin()]
-            for i in d.groupby(["maker", "outdoor"]).indices.values()]
-    d = d.loc[sorted(keep)]
-    d["rating"] = [str((q.round(1) * 10).astype(int)) + str((c * 10).round().astype(int)) for q, c in zip(d["heat"], d["cop"])]
-    d = d.sort_values("maker", kind="stable").drop_duplicates("rating").reset_index(drop=True)
-    print(f"{len(d)} distinct outdoor units")
-    return d
+        # Averaging in the type keeps brands with few units from being erratic.
+        brand_constants = (siblings.sum(axis=0) + _TYPE_WEIGHT * type_constants) / (len(siblings) + _TYPE_WEIGHT)
+        brand_errors.append(_compute_cop_errors(product, UnitConstants(*np.exp(brand_constants))))
+    return np.array(type_errors), np.array(brand_errors)
 
 
-def unit(r, k=GENERIC):
-    return HeatPump(r.heat[MAX47], min_load=0.01, constants=Constants(*k), t_min_c=-60, defrost=False)
+def group_cold_cop_by_maker(products: list[Product]) -> dict[str, list[float]]:
+    """Collects COP at 5 F and maximum output for ductless units of named makers."""
+    cops_by_maker = {}
+    for product in products:
+        if product.unit_type == "ductless" and product.maker != "Other":
+            cops_by_maker.setdefault(product.maker, []).append(product.cop[_MAX_5F])
+    return cops_by_maker
 
 
-def error(r, k):
-    return np.log(unit(r, k).steady_cop(r.heat, T_OUT, 21.1) / r.cop)
+def compute_variance_share_between_makers(values: pd.Series, makers: pd.Series) -> float:
+    """Computes how much of the variance is due to differences between makers.
+
+    This is the intraclass correlation from a one-way random effects analysis of
+    variance, for groups of unequal size.
+
+    Args:
+        values: A quantity for each unit.
+        makers: The maker of each unit.
+
+    Returns:
+        A share between 0 and 1.
+    """
+    has_siblings = makers.map(makers.value_counts()) > 1
+    values, makers = values[has_siblings], makers[has_siblings]
+    unit_counts = makers.value_counts()
+    maker_count, total_count = len(unit_counts), len(values)
+    maker_means = values.groupby(makers).transform("mean")
+
+    variance_within = ((values - maker_means) ** 2).sum() / (total_count - maker_count)
+    mean_square_between = ((maker_means - values.mean()) ** 2).sum() / (maker_count - 1)
+    effective_group_size = (total_count - (unit_counts**2).sum() / total_count) / (maker_count - 1)
+    variance_between = max(0, (mean_square_between - variance_within) / effective_group_size)
+    return variance_between / (variance_between + variance_within)
 
 
-def refit(args):
-    r, prior, spread = args
-    return np.log(unit(r).calibrated(T_OUT, r.heat, r.cop, 21.1, prior=prior, spread=spread).constants)
+def _print_variance_shares(products: list[Product]) -> None:
+    ductless = [product for product in products if product.unit_type == "ductless"]
+    makers = pd.Series([product.maker for product in ductless])
+    log_cop = np.log([product.cop for product in ductless])
+    log_heat = np.log([product.heat_kw for product in ductless])
+    quantities = {
+        f"COP at {point.outdoor_temp_f} F, {point.output}": log_cop[:, index]
+        for index, point in enumerate(_RATING_POINTS)
+    }
+    quantities["max heat, 17 F / 47 F"] = log_heat[:, _MAX_17F] - log_heat[:, _MAX_47F]
+    quantities["max heat, 5 F / 47 F"] = log_heat[:, _MAX_5F] - log_heat[:, _MAX_47F]
+    print("\nShare of variance between makers, for ductless units")
+    for name, values in quantities.items():
+        share = compute_variance_share_between_makers(pd.Series(values), makers)
+        print(f"  {name:22s} {share:.2f}")
 
 
-def three_point(args):
-    r, prior, spread = args
-    i = [0, MAX47, MAX17]
-    hp = unit(r).calibrated(T_OUT[i], r.heat[i], r.cop[i], 21.1, prior=prior, spread=spread)
-    e = error(r, hp.constants)
-    e[i] = np.nan
-    return e
+def _print_brand_improvement(type_errors: np.ndarray, brand_errors: np.ndarray, makers: np.ndarray) -> None:
+    """Prints how much squared error the brand removes, with a bootstrap interval."""
+    type_squares = (type_errors**2).sum(axis=1)
+    brand_squares = (brand_errors**2).sum(axis=1)
+    # Units of one maker are not independent, so resample whole makers.
+    units_by_maker = [np.flatnonzero(makers == maker) for maker in np.unique(makers)]
+    random = np.random.default_rng(0)
+    samples = []
+    for _ in range(_BOOTSTRAP_SAMPLES):
+        chosen_makers = random.integers(len(units_by_maker), size=len(units_by_maker))
+        chosen_units = np.concatenate([units_by_maker[maker] for maker in chosen_makers])
+        samples.append(1 - brand_squares[chosen_units].sum() / type_squares[chosen_units].sum())
+    improvement = 1 - brand_squares.sum() / type_squares.sum()
+    low, high = np.percentile(samples, [5, 95])
+    print(f"Squared error removed by knowing the brand: {improvement:.1%} (90% interval {low:.1%} to {high:.1%})")
 
 
-def between_maker_share(y, maker):
-    """Share of variance between makers (one-way random effects)."""
-    size = maker.map(maker.value_counts())
-    y, maker = y[size > 1], maker[size > 1]
-    n, k, mean = len(y), maker.nunique(), y.groupby(maker).transform("mean")
-    within = ((y - mean) ** 2).sum() / (n - k)
-    n0 = (n - (maker.value_counts() ** 2).sum() / n) / (k - 1)
-    between = max(0, (((mean - y.mean()) ** 2).sum() / (k - 1) - within) / n0)
-    return between / (between + within)
+def _print_brand_study(products: list[Product]) -> None:
+    constants, log_spread = GENERIC_CONSTANTS, GENERIC_LOG_SPREAD
+    log_constants = np.empty(0)
+    with multiprocessing.Pool(min(4, os.cpu_count() or 1)) as pool:
+        for _ in range(_POPULATION_PASSES):
+            tasks = [CalibrationTask(product, constants, log_spread) for product in products]
+            log_constants = np.array(pool.map(_fit_log_constants, tasks, chunksize=4))
+            constants, log_spread = calibrate.summarize_constants(log_constants)
+        tasks = [CalibrationTask(product, constants, log_spread) for product in products]
+        three_point_errors = np.array(pool.map(_compute_three_point_errors, tasks, chunksize=4))
+
+    type_errors, brand_errors = _compute_group_errors(products, log_constants)
+    lab_errors = np.array([_compute_cop_errors(product, GENERIC_CONSTANTS) for product in products])
+    fitted_errors = np.array(
+        [
+            _compute_cop_errors(product, UnitConstants(*np.exp(row)))
+            for product, row in zip(products, log_constants, strict=True)
+        ]
+    )
+    has_siblings = np.isfinite(brand_errors[:, 0])
+    errors_by_method = {
+        "typical laboratory unit": lab_errors,
+        "typical unit of the type": type_errors,
+        "typical unit of the brand": brand_errors,
+        "calibrated to three points": three_point_errors,
+        "fitted to all eight points": fitted_errors,
+    }
+    print(f"\nCOP error for {has_siblings.sum()} units with at least {_MIN_SIBLINGS} others of their brand")
+    print(format_error_table({name: errors[has_siblings] for name, errors in errors_by_method.items()}))
+    makers = np.array([product.maker for product in products])
+    _print_brand_improvement(type_errors[has_siblings], brand_errors[has_siblings], makers[has_siblings])
 
 
-def main(path):
-    d = load_neep(path)
-    rows = [SimpleNamespace(**r) for r in d.to_dict("records")]
-    cop, heat = np.log(np.stack(d["cop"])), np.log(np.stack(d["heat"]))
-    small = d["type"] == "ductless"
+def _print_max_heat_and_speed(products: list[Product]) -> None:
+    print("\nMaximum output relative to 47 F (10th, 50th and 90th percentiles)")
+    for point in (_MAX_17F, _MAX_5F):
+        speeds = [
+            float(
+                _create_heat_pump(product).compute_required_speed(
+                    product.heat_kw[point], _RATING_TEMPS_C[point], _INDOOR_TEMP_C
+                )
+            )
+            for product in products
+        ]
+        heat_ratios = [product.heat_kw[point] / product.heat_kw[_MAX_47F] for product in products]
+        print(f"  {_RATING_TEMPS_F[point]} F: speed", np.percentile(speeds, [10, 50, 90]).round(2), end=", ")
+        print("heat", np.percentile(heat_ratios, [10, 50, 90]).round(2))
 
-    print("\nShare of variance between makers, ductless units")
-    cols = {f"COP {t}F {s}": cop[:, i] for i, (t, s) in enumerate(POINTS)}
-    cols |= {"max heat 17F/47F": heat[:, MAX17] - heat[:, MAX47], "max heat 5F/47F": heat[:, MAX5] - heat[:, MAX47]}
-    for name, y in cols.items():
-        y = pd.Series(y)[small]
-        print(f"  {name:18s} {between_maker_share(y, d['maker'][small]):.2f}   (spread between units {y.std():.0%})")
 
-    with Pool(min(4, os.cpu_count() or 1)) as pool:
-        prior, spread = GENERIC, SPREAD
-        for _ in range(2):
-            fits = np.array(pool.map(refit, [(r, prior, spread) for r in rows], chunksize=4))
-            prior, spread = Constants(*np.exp(np.median(fits, 0))), np.clip(1.2 * fits.std(0), 0.08, 1)
-        three = np.array(pool.map(three_point, [(r, prior, spread) for r in rows], chunksize=4))
+def _print_cold_max_heat(products: list[Product]) -> None:
+    """Predicts declared maximum heat below 5 F from the ratings at 5 F and above."""
+    known_points = [_MAX_5F, _MAX_17F, _MAX_47F]
+    known_temps_c = _RATING_TEMPS_C[known_points]
+    errors = []
+    for product in products:
+        if not (product.coldest_temp_f < 5 and product.coldest_heat_kw > 0):
+            continue
+        outdoor_temp_c = calibrate.fahrenheit_to_celsius(product.coldest_temp_f)
+        known_heats_kw = product.heat_kw[known_points]
+        heat_pump = _create_heat_pump(product).calibrate_max_heat(known_temps_c, known_heats_kw, _INDOOR_TEMP_C)
+        predictions_kw = {
+            "model": float(heat_pump.compute_max_heat(outdoor_temp_c, _INDOOR_TEMP_C)),
+            "constant": known_heats_kw[0],
+            "straight line": extrapolate_line(outdoor_temp_c, known_temps_c, known_heats_kw),
+        }
+        errors.append({method: np.log(heat / product.coldest_heat_kw) for method, heat in predictions_kw.items()})
+    print("\nError in declared maximum heat below 5 F")
+    print(format_error_table(pd.DataFrame(errors).to_dict("list")))
 
-    # Predict each unit without its own data. A maker's constants are shrunk toward its type's.
-    index, same_type, same_maker = np.arange(len(d)), [], []
-    for i, r in enumerate(rows):
-        t = np.median(fits[(d["type"] == r.type) & (index != i)], 0)
-        sib = fits[(d["type"] == r.type) & (d["maker"] == r.maker) & (index != i)]
-        same_type.append(error(r, np.exp(t)))
-        same_maker.append(error(r, np.exp((sib.sum(0) + 2 * t) / (len(sib) + 2))) if len(sib) >= 3 else np.full(8, np.nan))
-    a, b = np.array(same_type), np.array(same_maker)
-    ok = np.isfinite(b[:, 0])
-    own = np.array([error(r, np.exp(f)) for r, f in zip(rows, fits)])
-    print(f"\nCOP error on {ok.sum()} units with at least three siblings")
-    table = {"lab constants": [error(r, GENERIC) for r in rows], "typical unit of this type": a,
-             "typical unit of this brand": b, "its own three points": three, "its own eight points, in-sample": own}
-    print(pd.DataFrame({k: summary(np.array(v)[ok]) for k, v in table.items()}).T.round(3).to_string())
 
-    rng, makers = np.random.default_rng(0), d["maker"].values[ok]
-    ea, eb = (a[ok] ** 2).sum(1), (b[ok] ** 2).sum(1)
-    groups = [np.where(makers == m)[0] for m in np.unique(makers)]
-    boot = []
-    for _ in range(2000):
-        i = np.concatenate([groups[j] for j in rng.integers(len(groups), size=len(groups))])
-        boot.append(1 - eb[i].sum() / ea[i].sum())
-    print("Squared error removed by knowing the brand: %.1f%% (90%% interval %.1f to %.1f%%)"
-          % (100 * (1 - eb.sum() / ea.sum()), *(100 * np.percentile(boot, [5, 95]))))
-
-    speed = np.array([[float(unit(r).speed_for(r.heat[i], T_OUT[i], 21.1)) for i in (MAX17, MAX5)] for r in rows])
-    print("\nMaximum speed relative to 47 F, and maximum heat relative to 47 F: 10th, 50th, 90th percentile")
-    for i, name in enumerate(("17 F", " 5 F")):
-        h = np.exp(heat[:, (MAX17, MAX5)[i]] - heat[:, MAX47])
-        print(f"  {name}  speed", np.percentile(speed[:, i], [10, 50, 90]).round(2), " heat", np.percentile(h, [10, 50, 90]).round(2))
-
-    c = d[(d["coldest_f"] < 5) & (d["coldest_heat"] > 0)]
-    rows = []
-    for r in c.itertuples():
-        t = (r.coldest_f - 32) / 1.8
-        hp = unit(r).with_capacity(T_OUT[[MAX5, MAX17, MAX47]], r.heat[[MAX5, MAX17, MAX47]], 21.1)
-        q5, q17 = r.heat[MAX5], r.heat[MAX17]
-        rows.append({"model": float(hp.capacity(t, 21.1)), "same heat as at 5 F": q5,
-                     "straight line": q5 + (q17 - q5) / 12 * (r.coldest_f - 5)} | {"true": r.coldest_heat})
-    e = pd.DataFrame(rows)
-    print(f"\nDeclared maximum heat at {c['coldest_f'].min():.0f} to {c['coldest_f'].max():.0f} F, from 5 F and warmer")
-    print(pd.DataFrame({k: summary(np.log(e[k] / e["true"])) for k in e.columns[:-1]}).T.round(3).to_string())
+def main() -> None:
+    """Runs the brand study."""
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python -m model.makers path/to/neep.xlsx")
+    products = load_products(sys.argv[1])
+    _print_variance_shares(products)
+    _print_brand_study(products)
+    _print_max_heat_and_speed(products)
+    _print_cold_max_heat(products)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main()

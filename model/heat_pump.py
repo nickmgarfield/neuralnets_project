@@ -1,338 +1,446 @@
 """Heating performance of a variable-speed air-source heat pump.
 
-    from model import HeatPump
-    hp = HeatPump(max_heat_kw=6.0)
-    hp.capacity(-15)                 # most heat it can deliver at -15 C, kW
-    hp.at_speed(0.5, -15)            # heat and power at half compressor speed
-    hp.cop(-15)                      # COP flat out
-    hp.cop(-15, load_kw=2.0)         # COP throttled to 2 kW
-    hp.operate(load_kw=5.5, t_out_c=[-25, 0, 8])
-    hp.calibrated(t_out_c=[8.3, -8.3, 8.3], heat_kw=[5.8, 4.0, 1.5], cop=[3.6, 2.6, 4.9])
-    hp.with_capacity(t_out_c=[8.3, -8.3, -15], heat_kw=[6.0, 5.1, 4.4])      # from a data sheet
+Predicts heat output, electricity use and COP (heat divided by electricity) from
+outdoor temperature and either heating load or compressor speed. The method, its
+accuracy and its limits are described in docs/heat-pump-model.md.
 
-Temperatures are Celsius, heat and power are kW, and everything accepts arrays. There
-are no prices, buildings or controls in here.
+Typical usage example:
 
-Read docs/heat-pump-model.md for the data, the validation and what not to trust. In short:
-calibrated to a unit's own lab tests, the median error on tests held back is 4% for COP and
-3% for heat output at a given compressor speed. With the generic constants, for a unit it
-knows nothing about, expect about 8% on COP, and treat maximum heat as a rough guess until
-you give it the unit's data sheet.
+  heat_pump = HeatPump(nominal_heat_kw=6.0)
+  heat_pump = heat_pump.calibrate_to_tests(
+      outdoor_temp_c=[8.3, -8.3, 8.3], heat_kw=[6.0, 4.8, 1.5], cop=[3.4, 2.5, 4.6]
+  )
+  heat_pump = heat_pump.calibrate_max_heat(
+      outdoor_temp_c=[8.3, -8.3, -15.0], max_heat_kw=[6.0, 4.8, 4.1]
+  )
+  heat_pump.compute_max_heat(outdoor_temp_c=-20.0)
+  heat_pump.run_at_load(load_kw=3.0, outdoor_temp_c=-12.0)
+  heat_pump.run_at_speed(speed=0.5, outdoor_temp_c=-12.0)
 
-How it works
-------------
-A steady vapour-compression cycle. Give it the heat Q and it finds the electricity and the
-compressor speed; give it a speed and it finds the heat and the electricity.
-Sizes scale with Q_r, the unit's maximum output at 8.3 C (47 F).
-
-  1. Indoor coil, effectiveness-NTU, refrigerant side isothermal. Less airflow means a
-     hotter condenser:
-         UA = indoor_ua Q_r sqrt(airflow fraction),   eff = 1 - exp(-UA / C_air)
-         T_cond = T_in + Q / (eff C_air)
-  2. Outdoor coil. Outdoor airflow is rarely reported, so one conductance covers coil, fan
-     and refrigerant side:
-         T_evap = T_out - (Q - W_c) / (outdoor_ua Q_r)
-  3. Refrigerant flow, from an energy balance on the indoor coil (R-410A, see
-     refrigerant.py):
-         m = (Q - W_c) / (h_suction - h_liquid)
-  4. Compressor. Ideal work, times a loss that grows with pressure ratio r:
-         W_c = m w_ideal(T_evap, T_cond) work_factor (1 + pressure_loss (r / 6)^3)
-  5. Fans, inverter and electronics: a constant, standby_power Q_r.
-
-  6. Speed. Each revolution traps a fixed volume, less a loss with the same shape as (4):
-         speed ~ m / density(T_evap) (1 + flow_loss (r / 6)^3)
-     Speed is relative to rated_speed, which delivers Q_r at 8.3 C.
-
-W_c appears on both sides, so (2) to (4) are solved with a bracketing root-finder. Going from speed to
-heat is a bisection on Q, because the speed needed always rises with Q.
-
-Step 4 is what makes the cold end work. In tests that report compressor speed, refrigerant
-flow per revolution falls away once r passes about 4 or 5. That fits gas trapped in the
-compressor re-expanding, or leaking back, and being compressed again. The cube is empirical:
-powers from 2 to 5 fit about equally well.
-
-Sources
--------
-[1] Munk, Gehl (2022). Cold Climate Heat Pump Evaluation. ORNL/TM-2021/2029.
-    https://doi.org/10.2172/1905425
-[2] Shoukas et al. (2022). NREL/TP-5500-80802, variable-speed ducted heat pump in a cold
-    climate. https://www.nrel.gov/docs/fy22osti/80802.pdf
-[3] Winkler (2011). Laboratory Test Report for Fujitsu 12RLS and Mitsubishi FE12NA
-    Mini-Split Heat Pumps. NREL/TP-5500-52175. https://doi.org/10.2172/1219231
-[4] Bell et al. (2014). CoolProp. Ind. Eng. Chem. Res. 53(6), 2498-2508.
-    https://doi.org/10.1021/ie4033999
-[5] ORNL/TM-2024/3515, cold-climate heat pump challenge test of a Rheem unit.
-    https://www.osti.gov/servlets/purl/2441057
-[6] Marsik et al. (2023). Effect of Thermal Loading on the Heating Efficiency of
-    Variable-Speed Air Source Heat Pumps. Sustainability 15(3), 1880.
-    https://doi.org/10.3390/su15031880
-[7] Williamson, Aldrich (2015). Field Performance of Inverter-Driven Heat Pumps in Cold
-    Climates. https://docs.nlr.gov/docs/fy15osti/63913.pdf
+Numeric arguments may be scalars or arrays, and are broadcast together.
 """
-from dataclasses import dataclass, field, replace
+
+import dataclasses
 from typing import NamedTuple
 
 import numpy as np
-from scipy.optimize import least_squares
+from scipy import optimize
 
-from . import refrigerant as ref
+from model import cycle
+
+NOMINAL_OUTDOOR_TEMP_C = 8.3
+DEFAULT_INDOOR_TEMP_C = 21.0
+
+# Median of 13 lab-tested units, from `python -m model.calibrate`.
+GENERIC_CONSTANTS = cycle.UnitConstants(
+    indoor_coil_conductance=0.1333,
+    outdoor_coil_conductance=0.2086,
+    work_factor=2.034,
+    standby_power=0.0121,
+    work_loss=0.7599,
+    flow_loss=0.4836,
+)
+# How much the logarithm of each constant varies between those units. This is
+# what lets a unit be calibrated from only a few tests.
+GENERIC_LOG_SPREAD = np.array([0.12, 0.59, 0.19, 0.55, 0.63, 0.91])
+
+# Median full airflow of the same units.
+_TYPICAL_AIRFLOW_M3_PER_H_PER_KW = 165.0
+# Density times specific heat of standard air, in kW/K per m3/h.
+_AIR_CAPACITY_KW_PER_K_PER_M3_PER_H = 0.3353e-3
+
+# Automatic fan: airflow against heat output, both as fractions of the maximum.
+# Medians of the lab tests.
+_AUTO_FAN_HEAT_FRACTIONS = (0.4, 0.7)
+_AUTO_FAN_AIRFLOW_FRACTIONS = (0.65, 1.0)
+
+# Top compressor speed relative to nominal speed. Median of 251 products, from
+# `python -m model.makers`. Products differ widely, so prefer
+# calibrate_max_heat().
+_TYPICAL_TOP_SPEED_TEMPS_C = (-15.0, -8.33, 8.3)
+_TYPICAL_TOP_SPEED_FRACTIONS = (1.25, 1.17, 1.0)
+
+# Performance with frost and defrosting, relative to a clean coil. The values at
+# 1 C are rounded from 22 tests in damp air (https://doi.org/10.2172/1905425). The
+# value at -10 C is an average COP loss at seven homes
+# (https://docs.nlr.gov/docs/fy15osti/63913.pdf), also applied to heat.
+_FROST_TEMPS_C = (-10.0, 1.0, 4.0)
+_FROST_COP_FACTORS = (0.973, 0.95, 1.0)
+_FROST_HEAT_FACTORS = (0.973, 0.96, 1.0)
+
+# Fractional COP loss as the running time approaches zero, for a unit cycling on
+# and off. Midpoint of two measurements (https://doi.org/10.2172/1219231).
+_CYCLING_LOSS = 0.36
+
+# Expected calibration errors, as standard deviations of the logarithm. The
+# errors follow a Student's t distribution so that outliers carry less weight.
+_COP_ERROR_SCALE = 0.04
+_SPEED_ERROR_SCALE = 0.05
+_ERROR_DEGREES_OF_FREEDOM = 9
+
+_MAX_HEAT_FRACTION = 3.0
+_HEAT_BISECTION_STEPS = 22
 
 
-class Constants(NamedTuple):
-    """What makes one unit different from another. All are per unit of size."""
-    indoor_ua: float        # indoor coil conductance at full airflow / Q_r, 1/K
-    outdoor_ua: float       # outdoor coil conductance / Q_r, 1/K
-    work_factor: float      # electricity / ideal work at low pressure ratio
-    standby_power: float    # fans, inverter, electronics / Q_r
-    pressure_loss: float    # extra compressor work at a pressure ratio of 6
-    flow_loss: float        # extra speed needed at a pressure ratio of 6
+class OperatingPoint(NamedTuple):
+    """Performance under given conditions.
 
-
-# Median and log-scale spread across 13 lab-tested units [1, 2, 3, 5]. SPREAD is the prior
-# that lets calibrated() work from a handful of points. `python -m model.calibrate` refits.
-GENERIC = Constants(0.1333, 0.2086, 2.034, 0.0121, 0.7599, 0.4836)
-SPREAD = np.array([0.12, 0.59, 0.19, 0.55, 0.63, 0.91])
-
-# Median full airflow of the 13 units, m3/h per kW of Q_r.
-AIRFLOW_M3H_PER_KW = 165.0
-AIR_W_K_PER_M3H = 0.3353        # density x specific heat of standard air / 3600
-
-# Used when airflow isn't given. On automatic, fans ran near 65% of full airflow up to
-# about 40% load and near 100% above 70% (medians across the lab tests).
-AUTO_FAN_LOAD, AUTO_FAN_AIRFLOW = [0.4, 0.7], [0.65, 1.0]
-
-# Fastest the compressor runs, relative to rated_speed. Median of 251 outdoor units, worked
-# out from declared maximum heat (`python -m model.makers`). Controls speed up in the cold to
-# make up for thin suction gas, by very different amounts: at 5 F the middle 80% of units
-# run at 0.85 to 1.67 and deliver 47% to 87% of their 47 F heat. Use with_capacity().
-MAX_SPEED_T_C = (-15.0, -8.33, 8.3)
-MAX_SPEED = (1.25, 1.17, 1.0)
-
-# COP and heat multipliers for frost and defrost. Near freezing: rounded from 22 tests at 34
-# to 35 F in damp air [1], measured against this model without frost. The median is 0.97 and
-# the typical unit about 0.95, but units run from 0.87 to 1.14. Colder air holds less water;
-# the -10 C value is the seven-site field COP average in [7], also used for heat. The line
-# between them is a judgment.
-FROST_T_C, FROST_FACTOR = (-10, 1, 4), (0.973, 0.95, 1.0)
-FROST_HEAT_FACTOR = (0.973, 0.96, 1.0)
-
-# Below minimum speed the unit cycles: COP = COP_min (1 - CD (1 - load / min_load)), the
-# AHRI 210/240 form. Midpoint of the two low-speed starts in [3] Table 4 (0.27, 0.45).
-CD_CYCLING = 0.36
-
-# Calibration: lab repeats differ by 2 to 3%, plus model error. Student-t so that one odd
-# test can't drag the fit.
-FIT_SIGMA, FIT_SIGMA_SPEED, FIT_DOF = 0.04, 0.05, 9
-
-
-class Operation(NamedTuple):
-    heat_kw: np.ndarray     # delivered, never more than capacity
-    power_kw: np.ndarray    # electricity in
-    cop: np.ndarray         # heat / power; NaN when off
-    unmet_kw: np.ndarray    # load beyond capacity, for backup heat to cover
-
-
-@dataclass(frozen=True)
-class HeatPump:
-    """One outdoor unit.
-
-    max_heat_kw      Maximum output at 8.3 C (47 F). The "maximum" capacity on the
-                     submittal, not the smaller "rated" one.
-    min_load         Lowest continuous output as a fraction of max_heat_kw.
-    constants        Unit constants. Usually set by calibrated().
-    airflow_m3h      Full indoor airflow. Defaults to a typical value for the size.
-    rated_speed      Compressor speed that delivers max_heat_kw at 8.3 C, in whatever unit
-                     you use for speed. The default makes every speed relative.
-    max_speed_t_c    Outdoor temperatures and the fastest the controls run the compressor,
-    max_speed        relative to rated_speed. Constant beyond either end. Set these with
-                     with_capacity(), from the heat outputs on a data sheet.
-    t_min_c          Unit shuts off below this.
-    defrost          False gives frost-free COP, for comparing against lab data.
+    Attributes:
+        heat_kw: Heat delivered.
+        power_kw: Electricity used.
+        cop: Heat delivered divided by electricity used. NaN when off.
+        unmet_load_kw: Load beyond what the heat pump can deliver.
     """
 
-    max_heat_kw: float
-    min_load: float = 0.13
-    constants: Constants = GENERIC
-    airflow_m3h: float | None = None
-    rated_speed: float = 1.0
-    max_speed_t_c: tuple = field(default=MAX_SPEED_T_C, repr=False)
-    max_speed: tuple = field(default=MAX_SPEED, repr=False)
-    t_min_c: float = -25.0
-    defrost: bool = True
+    heat_kw: np.ndarray
+    power_kw: np.ndarray
+    cop: np.ndarray
+    unmet_load_kw: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class HeatPump:
+    """One outdoor unit and the indoor unit connected to it.
+
+    Attributes:
+        nominal_heat_kw: Maximum heat output at 8.3 C (47 F). Data sheets call
+            this the maximum capacity, as distinct from the rated capacity.
+        min_heat_fraction: Lowest continuous heat output, as a fraction of
+            nominal heat. The unit cycles on and off below this.
+        constants: Physical constants, usually set by calibrate_to_tests().
+        full_airflow_m3_per_h: Highest indoor airflow. None assumes a typical
+            value for the size of the unit.
+        nominal_speed: Compressor speed that delivers the nominal heat. Any unit
+            will do. The default of 1 makes all speeds relative.
+        top_speed_temps_c: Outdoor temperatures for top_speed_fractions, in
+            increasing order.
+        top_speed_fractions: Fastest the compressor runs at those temperatures,
+            as fractions of nominal speed. Interpolated between temperatures and
+            constant beyond them. Usually set by calibrate_max_heat().
+        shutoff_temp_c: Outdoor temperature below which the unit turns off.
+        has_frost_losses: Whether to include losses from frost and defrosting.
+    """
+
+    nominal_heat_kw: float
+    min_heat_fraction: float = 0.13
+    constants: cycle.UnitConstants = GENERIC_CONSTANTS
+    full_airflow_m3_per_h: float | None = None
+    nominal_speed: float = 1.0
+    top_speed_temps_c: tuple[float, ...] = _TYPICAL_TOP_SPEED_TEMPS_C
+    top_speed_fractions: tuple[float, ...] = _TYPICAL_TOP_SPEED_FRACTIONS
+    shutoff_temp_c: float = -25.0
+    has_frost_losses: bool = True
 
     def __post_init__(self):
-        if self.max_heat_kw <= 0:
-            raise ValueError("max_heat_kw must be positive")
-        if self.airflow_m3h is not None and self.airflow_m3h <= 0:
-            raise ValueError("airflow_m3h must be positive")
-        if self.rated_speed <= 0 or min(self.max_speed) <= 0:
-            raise ValueError("speeds must be positive")
-        if len(self.max_speed_t_c) != len(self.max_speed) or np.any(np.diff(self.max_speed_t_c) <= 0):
-            raise ValueError("max_speed_t_c must increase and match max_speed in length")
-        if not 0 < self.min_load <= 1:
-            raise ValueError("min_load must be above 0 and at most 1")
+        if self.nominal_heat_kw <= 0:
+            raise ValueError("nominal_heat_kw must be positive.")
+        if not 0 < self.min_heat_fraction <= 1:
+            raise ValueError("min_heat_fraction must be above 0 and at most 1.")
+        if self.full_airflow_m3_per_h is not None and self.full_airflow_m3_per_h <= 0:
+            raise ValueError("full_airflow_m3_per_h must be positive.")
+        if self.nominal_speed <= 0 or min(self.top_speed_fractions) <= 0:
+            raise ValueError("Compressor speeds must be positive.")
+        if len(self.top_speed_temps_c) != len(self.top_speed_fractions):
+            raise ValueError("top_speed_temps_c and top_speed_fractions must have the same length.")
+        if np.any(np.diff(self.top_speed_temps_c) <= 0):
+            raise ValueError("top_speed_temps_c must be increasing.")
 
-    def capacity(self, t_out_c, t_in_c=21.0):
-        """Maximum heat output, kW, after frost losses. Zero below the cutoff temperature."""
-        t = np.asarray(t_out_c, float)
-        speed = np.interp(t, self.max_speed_t_c, self.max_speed) * self.rated_speed
-        heat = self.at_speed(speed, t, t_in_c).heat_kw
-        if self.defrost:
-            heat = heat * np.interp(t, FROST_T_C, FROST_HEAT_FACTOR)
-        return np.where(t >= self.t_min_c, heat, 0.0)
+    def run_at_load(
+        self, load_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+    ) -> OperatingPoint:
+        """Computes performance while meeting a heating load.
 
-    def at_speed(self, speed, t_out_c, t_in_c=21.0, airflow=None) -> Operation:
-        """Steady, frost-free heat and power at a given compressor speed."""
-        speed, t_out, t_in = np.broadcast_arrays(
-            np.asarray(speed, float), np.asarray(t_out_c, float), np.asarray(t_in_c, float))
+        Args:
+            load_kw: Heat wanted. Infinity runs the unit at maximum output.
+            outdoor_temp_c: Outdoor air temperature.
+            indoor_temp_c: Temperature of the air entering the indoor unit.
+            airflow_fraction: Indoor airflow as a fraction of full airflow. None
+                lets the fan follow the heat output.
+
+        Returns:
+            Performance including frost and cycling losses. Heat output is
+            limited to the maximum, and the rest is reported as unmet load.
+
+        Raises:
+            ValueError: A load is negative.
+        """
+        load_kw, outdoor_temp_c, indoor_temp_c = _broadcast(load_kw, outdoor_temp_c, indoor_temp_c)
+        if np.any(load_kw < 0):
+            raise ValueError("load_kw must not be negative.")
+
+        max_heat_kw = self.compute_max_heat(outdoor_temp_c, indoor_temp_c)
+        heat_kw = np.minimum(load_kw, max_heat_kw)
+        is_on = heat_kw > 0
+
+        # Below its minimum output the unit runs at that minimum part of the
+        # time.
+        min_heat_kw = self.min_heat_fraction * self.nominal_heat_kw
+        min_heat_kw = np.where(max_heat_kw > 0, np.minimum(min_heat_kw, max_heat_kw), min_heat_kw)
+        running_heat_kw = np.maximum(heat_kw, min_heat_kw)
+        running_time_fraction = np.minimum(heat_kw / min_heat_kw, 1.0)
+
+        cop = self.compute_steady_cop(running_heat_kw, outdoor_temp_c, indoor_temp_c, airflow_fraction)
+        cop *= 1 - _CYCLING_LOSS * (1 - running_time_fraction)
+        if self.has_frost_losses:
+            cop *= np.interp(outdoor_temp_c, _FROST_TEMPS_C, _FROST_COP_FACTORS)
+        cop = np.where(is_on, cop, np.nan)
+
+        power_kw = np.divide(heat_kw, cop, out=np.zeros_like(heat_kw), where=is_on)
+        return OperatingPoint(heat_kw=heat_kw, power_kw=power_kw, cop=cop, unmet_load_kw=load_kw - heat_kw)
+
+    def run_at_speed(
+        self, speed, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+    ) -> OperatingPoint:
+        """Computes performance at a fixed compressor speed.
+
+        Args:
+            speed: Compressor speed, in the same unit as nominal_speed.
+            outdoor_temp_c: Outdoor air temperature.
+            indoor_temp_c: Temperature of the air entering the indoor unit.
+            airflow_fraction: Indoor airflow as a fraction of full airflow. None
+                lets the fan follow the heat output.
+
+        Returns:
+            Steady performance with a clean coil. There is no unmet load.
+
+        Raises:
+            ValueError: A speed is not positive.
+        """
+        speed, outdoor_temp_c, indoor_temp_c = _broadcast(speed, outdoor_temp_c, indoor_temp_c)
         if np.any(speed <= 0):
-            raise ValueError("speed must be positive")
-        target = speed / self.rated_speed * self._full_flow()
-        lo, hi = np.zeros_like(target), np.full_like(target, 3.0)      # heat / Q_r
-        for _ in range(22):
-            mid = (lo + hi) / 2
-            low = self._cycle(mid, t_out, t_in, airflow)[1] < target
-            lo, hi = np.where(low, mid, lo), np.where(low, hi, mid)
-        x = (lo + hi) / 2
-        power = self._cycle(x, t_out, t_in, airflow)[0]
-        return Operation(x * self.max_heat_kw, power * self.max_heat_kw, x / power, np.zeros_like(x))
+            raise ValueError("speed must be positive.")
 
-    def speed_for(self, heat_kw, t_out_c, t_in_c=21.0, airflow=None):
-        """Compressor speed needed for a steady, frost-free heat output."""
-        x = np.asarray(heat_kw, float) / self.max_heat_kw
-        return self._cycle(x, t_out_c, t_in_c, airflow)[1] / self._full_flow() * self.rated_speed
+        # The speed needed always rises with heat output, so bisect on heat.
+        lower_heat_fraction = np.zeros_like(speed)
+        upper_heat_fraction = np.full_like(speed, _MAX_HEAT_FRACTION)
+        for _ in range(_HEAT_BISECTION_STEPS):
+            middle = (lower_heat_fraction + upper_heat_fraction) / 2
+            speed_needed = self.compute_required_speed(
+                middle * self.nominal_heat_kw, outdoor_temp_c, indoor_temp_c, airflow_fraction
+            )
+            is_too_slow = speed_needed < speed
+            lower_heat_fraction = np.where(is_too_slow, middle, lower_heat_fraction)
+            upper_heat_fraction = np.where(is_too_slow, upper_heat_fraction, middle)
 
-    def with_capacity(self, t_out_c, heat_kw, t_in_c=21.0):
-        """A copy whose maximum output passes through data sheet points.
+        heat_fraction = (lower_heat_fraction + upper_heat_fraction) / 2
+        power_fraction = self._solve_cycle(
+            heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction
+        ).power_fraction
+        return OperatingPoint(
+            heat_kw=heat_fraction * self.nominal_heat_kw,
+            power_kw=power_fraction * self.nominal_heat_kw,
+            cop=heat_fraction / power_fraction,
+            unmet_load_kw=np.zeros_like(heat_fraction),
+        )
 
-        The points are turned into compressor speeds, and it is speed that gets interpolated.
-        Beyond the coldest point speed is held and the physics sets the heat.
+    def compute_max_heat(self, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> np.ndarray:
+        """Computes the most heat the unit can deliver.
+
+        Args:
+            outdoor_temp_c: Outdoor air temperature.
+            indoor_temp_c: Temperature of the air entering the indoor unit.
+
+        Returns:
+            Maximum heat output in kW, including frost losses. Zero below the
+            shutoff temperature.
         """
-        t, heat = np.atleast_1d(np.asarray(t_out_c, float)), np.atleast_1d(np.asarray(heat_kw, float))
-        order = np.argsort(t)
-        speed = self.speed_for(heat[order], t[order], t_in_c) / self.rated_speed
-        return replace(self, max_speed_t_c=tuple(map(float, t[order])), max_speed=tuple(map(float, speed)))
+        outdoor_temp_c = np.asarray(outdoor_temp_c, dtype=float)
+        top_speed = self.nominal_speed * np.interp(outdoor_temp_c, self.top_speed_temps_c, self.top_speed_fractions)
+        max_heat_kw = self.run_at_speed(top_speed, outdoor_temp_c, indoor_temp_c).heat_kw
+        if self.has_frost_losses:
+            max_heat_kw = max_heat_kw * np.interp(outdoor_temp_c, _FROST_TEMPS_C, _FROST_HEAT_FACTORS)
+        return np.where(outdoor_temp_c >= self.shutoff_temp_c, max_heat_kw, 0.0)
 
-    def cop(self, t_out_c, load_kw=None, t_in_c=21.0, airflow=None):
-        """COP at a given load, or at maximum output if no load is given.
+    def compute_cop(
+        self, outdoor_temp_c, load_kw=np.inf, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+    ) -> np.ndarray:
+        """Computes COP at a load, or at maximum output if none is given.
 
-        Loads above capacity are evaluated at capacity; operate() reports the shortfall.
+        See run_at_load() for the arguments.
+
+        Returns:
+            COP including frost and cycling losses. NaN when off.
         """
-        load = np.inf if load_kw is None else load_kw
-        return self.operate(load, t_out_c, t_in_c, airflow).cop
+        return self.run_at_load(load_kw, outdoor_temp_c, indoor_temp_c, airflow_fraction).cop
 
-    def operate(self, load_kw, t_out_c, t_in_c=21.0, airflow=None) -> Operation:
-        """Run against a heating load and report heat, power, COP and any shortfall.
+    def compute_steady_cop(
+        self, heat_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+    ) -> np.ndarray:
+        """Computes COP for continuous running with a clean coil.
 
-        airflow is a fraction of full indoor airflow; by default the fan follows the load.
+        This is what laboratories measure. Unlike compute_cop() it has no frost
+        or cycling losses, and does not limit the heat output.
+
+        Args:
+            heat_kw: Heat output.
+            outdoor_temp_c: Outdoor air temperature.
+            indoor_temp_c: Temperature of the air entering the indoor unit.
+            airflow_fraction: Indoor airflow as a fraction of full airflow. None
+                lets the fan follow the heat output.
+
+        Returns:
+            Steady COP.
         """
-        load, t_out, t_in = np.broadcast_arrays(
-            np.asarray(load_kw, float), np.asarray(t_out_c, float), np.asarray(t_in_c, float))
-        if np.any(load < 0):
-            raise ValueError("load_kw must be zero or positive; this model only heats")
-        cap = self.capacity(t_out, t_in)
-        heat = np.minimum(load, cap)
-        on = heat > 0
+        heat_fraction = np.asarray(heat_kw, dtype=float) / self.nominal_heat_kw
+        return (
+            heat_fraction
+            / self._solve_cycle(heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction).power_fraction
+        )
 
-        # Between minimum and maximum the compressor modulates. Below minimum it runs at
-        # minimum for part of the time, so evaluate there and apply the cycling penalty.
-        x_min = np.where(cap > 0, np.minimum(self.min_load, cap / self.max_heat_kw), self.min_load)
-        x = np.maximum(heat / self.max_heat_kw, x_min)
-        cop = self.steady_cop(x * self.max_heat_kw, t_out, t_in, airflow)
-        run_fraction = np.minimum(1.0, heat / (x_min * self.max_heat_kw))
-        cop = cop * (1 - CD_CYCLING * (1 - run_fraction))
-        if self.defrost:
-            cop = cop * np.interp(t_out, FROST_T_C, FROST_FACTOR)
+    def compute_required_speed(
+        self, heat_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+    ) -> np.ndarray:
+        """Computes the compressor speed needed for a steady heat output.
 
-        cop = np.where(on, cop, np.nan)
-        power = np.divide(heat, cop, out=np.zeros_like(heat), where=on)
-        return Operation(heat, power, cop, load - heat)
+        See compute_steady_cop() for the arguments.
 
-    def steady_cop(self, heat_kw, t_out_c, t_in_c=21.0, airflow=None):
-        """COP while running steadily with a clean coil, with no capacity or cycling limits."""
-        x = np.asarray(heat_kw, float) / self.max_heat_kw
-        return x / self._cycle(x, t_out_c, t_in_c, airflow)[0]
-
-    def _cycle(self, x, t_out_c, t_in_c, airflow):
-        frac = np.interp(x, AUTO_FAN_LOAD, AUTO_FAN_AIRFLOW) if airflow is None else np.asarray(airflow, float)
-        per_kw = AIRFLOW_M3H_PER_KW if self.airflow_m3h is None else self.airflow_m3h / self.max_heat_kw
-        c_air = AIR_W_K_PER_M3H / 1000 * per_kw * frac       # per unit of Q_r, 1/K
-        return _solve(self.constants, x, np.asarray(t_out_c, float), t_in_c, frac, c_air)
-
-    def _full_flow(self):
-        return self._cycle(np.array(1.0), 8.3, 21.0, 1.0)[1]
-
-    def calibrated(self, t_out_c, heat_kw, cop, t_in_c=21.0, airflow=None, speed=None,
-                   prior=GENERIC, spread=SPREAD):
-        """A copy of this unit fitted to steady, frost-free tests or data sheet points.
-
-        Each constant starts from the median lab-tested unit and moves only as far as the
-        data justify, so three points are enough to be useful. Mix loads and temperatures.
-        Compressor speed is optional (NaN where unknown) and in any unit; with it, rated_speed
-        and flow_loss are fitted too, and the coil temperatures are better pinned down.
+        Returns:
+            Compressor speed, in the same unit as nominal_speed.
         """
-        t_out, heat, target, t_in = np.broadcast_arrays(
-            np.atleast_1d(np.asarray(t_out_c, float)), heat_kw, cop, t_in_c)
-        if np.any(heat <= 0) or np.any(target <= 0):
-            raise ValueError("heat_kw and cop must be positive")
-        mu, spread = np.log(prior), np.asarray(spread)
-        speed = np.full(heat.shape, np.nan) if speed is None else np.broadcast_to(np.asarray(speed, float), heat.shape)
-        known = np.isfinite(speed)
+        heat_fraction = np.asarray(heat_kw, dtype=float) / self.nominal_heat_kw
+        displacement = self._solve_cycle(heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction).displacement
+        return displacement / self._compute_nominal_displacement() * self.nominal_speed
 
-        def errors(theta):
-            unit = replace(self, constants=Constants(*np.exp(theta)))
-            power, flow = unit._cycle(heat / self.max_heat_kw, t_out, t_in, airflow)
-            ratio = np.log(flow[known] / unit._full_flow() / speed[known])
-            # The best rated_speed for these constants is just the average offset.
-            offset = np.median(ratio) if known.any() else 0.0
-            return np.log(heat / self.max_heat_kw / power / target), ratio - offset, offset
+    def calibrate_max_heat(self, outdoor_temp_c, max_heat_kw, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> "HeatPump":
+        """Sets the top compressor speed from maximum heat outputs.
 
-        def loss(theta):
-            cop_error, speed_error, _ = errors(theta)
-            z = np.r_[cop_error / FIT_SIGMA, speed_error / FIT_SIGMA_SPEED]
-            z = np.sign(z) * np.sqrt(FIT_DOF * np.log1p(z ** 2 / FIT_DOF))
-            return np.r_[z, (theta - mu) / spread]
+        Each output is converted to the compressor speed it implies. Speed is
+        interpolated between the temperatures given and held constant beyond
+        them. Call this after calibrate_to_tests(), because the conversion
+        depends on the constants.
 
-        fit = least_squares(loss, mu, x_scale=np.maximum(spread, 0.05), max_nfev=25,
-                            ftol=1e-5, xtol=1e-4)
-        rated = float(np.exp(-errors(fit.x)[2])) if known.any() else self.rated_speed
-        return replace(self, constants=Constants(*(float(v) for v in np.exp(fit.x))), rated_speed=rated)
+        Args:
+            outdoor_temp_c: Outdoor air temperatures, in any order.
+            max_heat_kw: Maximum heat output at each temperature.
+            indoor_temp_c: Temperature of the air entering the indoor unit.
+
+        Returns:
+            A copy of this heat pump with the new speed limits.
+        """
+        outdoor_temps_c = np.atleast_1d(np.asarray(outdoor_temp_c, dtype=float))
+        max_heats_kw = np.atleast_1d(np.asarray(max_heat_kw, dtype=float))
+        order = np.argsort(outdoor_temps_c)
+        outdoor_temps_c = outdoor_temps_c[order]
+        top_speeds = self.compute_required_speed(max_heats_kw[order], outdoor_temps_c, indoor_temp_c)
+        return dataclasses.replace(
+            self,
+            top_speed_temps_c=tuple(outdoor_temps_c.tolist()),
+            top_speed_fractions=tuple((top_speeds / self.nominal_speed).tolist()),
+        )
+
+    def calibrate_to_tests(
+        self,
+        outdoor_temp_c,
+        heat_kw,
+        cop,
+        indoor_temp_c=DEFAULT_INDOOR_TEMP_C,
+        airflow_fraction=None,
+        speed=None,
+        prior_constants=GENERIC_CONSTANTS,
+        prior_log_spread=GENERIC_LOG_SPREAD,
+    ) -> "HeatPump":
+        """Fits the physical constants to measured performance.
+
+        Each constant starts from the prior and moves only as far as the tests
+        justify, so three tests can be enough. Tests should be steady and free
+        of frost, and should cover a range of loads and temperatures.
+
+        Args:
+            outdoor_temp_c: Outdoor air temperature in each test.
+            heat_kw: Heat output in each test.
+            cop: Measured COP in each test.
+            indoor_temp_c: Temperature of the air entering the indoor unit.
+            airflow_fraction: Indoor airflow as a fraction of full airflow. None
+                assumes the fan follows the heat output.
+            speed: Compressor speed in each test, in any unit, with NaN where it
+                is unknown. None if it was never measured. Speeds improve the fit
+                and also set nominal_speed.
+            prior_constants: Expected constants before seeing the tests.
+            prior_log_spread: Standard deviation of the logarithm of each
+                constant around its expected value.
+
+        Returns:
+            A copy of this heat pump with the fitted constants.
+
+        Raises:
+            ValueError: A heat output or COP is not positive.
+        """
+        outdoor_temp_c, heat_kw, cop, indoor_temp_c = _broadcast(
+            np.atleast_1d(outdoor_temp_c), heat_kw, cop, indoor_temp_c
+        )
+        if np.any(heat_kw <= 0) or np.any(cop <= 0):
+            raise ValueError("heat_kw and cop must be positive.")
+        speed = np.broadcast_to(np.asarray(np.nan if speed is None else speed, dtype=float), heat_kw.shape)
+        has_speed = np.isfinite(speed)
+        heat_fraction = heat_kw / self.nominal_heat_kw
+        prior_log_constants = np.log(prior_constants)
+        prior_log_spread = np.asarray(prior_log_spread)
+
+        def compute_errors(log_constants):
+            """Returns the log errors in COP and speed, and the nominal speed."""
+            candidate = dataclasses.replace(self, constants=cycle.UnitConstants(*np.exp(log_constants)))
+            # pylint: disable=protected-access
+            result = candidate._solve_cycle(heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction)
+            cop_errors = np.log(heat_fraction / result.power_fraction / cop)
+            if not has_speed.any():
+                return cop_errors, np.array([]), self.nominal_speed
+            speed_fractions = result.displacement / candidate._compute_nominal_displacement()
+            # The nominal speed that best matches the measured speeds.
+            log_speed_ratios = np.log(speed_fractions[has_speed] / speed[has_speed])
+            typical_log_ratio = np.median(log_speed_ratios)
+            return (cop_errors, log_speed_ratios - typical_log_ratio, float(np.exp(-typical_log_ratio)))
+
+        def compute_residuals(log_constants):
+            cop_errors, speed_errors, _ = compute_errors(log_constants)
+            scaled_errors = np.concatenate([cop_errors / _COP_ERROR_SCALE, speed_errors / _SPEED_ERROR_SCALE])
+            prior_errors = (log_constants - prior_log_constants) / prior_log_spread
+            return np.concatenate([_reduce_outliers(scaled_errors), prior_errors])
+
+        solution = optimize.least_squares(
+            compute_residuals,
+            prior_log_constants,
+            x_scale=np.maximum(prior_log_spread, 0.05),
+            max_nfev=25,
+            ftol=1e-5,
+            xtol=1e-4,
+        )
+        _, _, nominal_speed = compute_errors(solution.x)
+        return dataclasses.replace(
+            self, constants=cycle.UnitConstants(*np.exp(solution.x).tolist()), nominal_speed=nominal_speed
+        )
+
+    def _solve_cycle(self, heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction) -> cycle.CycleResult:
+        """Solves the cycle for heat given as a fraction of nominal heat."""
+        if airflow_fraction is None:
+            airflow_fraction = np.interp(heat_fraction, _AUTO_FAN_HEAT_FRACTIONS, _AUTO_FAN_AIRFLOW_FRACTIONS)
+        airflow_fraction = np.asarray(airflow_fraction, dtype=float)
+        if self.full_airflow_m3_per_h is None:
+            airflow_per_kw = _TYPICAL_AIRFLOW_M3_PER_H_PER_KW
+        else:
+            airflow_per_kw = self.full_airflow_m3_per_h / self.nominal_heat_kw
+        return cycle.solve_cycle(
+            self.constants,
+            heat_fraction,
+            np.asarray(outdoor_temp_c, dtype=float),
+            indoor_temp_c,
+            airflow_fraction,
+            air_capacity_rate=(_AIR_CAPACITY_KW_PER_K_PER_M3_PER_H * airflow_per_kw * airflow_fraction),
+        )
+
+    def _compute_nominal_displacement(self) -> np.ndarray:
+        """Returns the displacement that delivers the nominal heat."""
+        return self._solve_cycle(
+            np.array(1.0), NOMINAL_OUTDOOR_TEMP_C, DEFAULT_INDOOR_TEMP_C, airflow_fraction=1.0
+        ).displacement
 
 
-def _solve(k, x, t_out_c, t_in_c, airflow, c_air):
-    """Electricity / Q_r and swept volume (arbitrary units) at steady state. Equations above."""
-    eff = 1 - np.exp(-k.indoor_ua * np.sqrt(airflow) / c_air)
-    t_cond_air = t_in_c + x / (eff * c_air)
+def _broadcast(*values):
+    """Converts values to float arrays of one common shape."""
+    return np.broadcast_arrays(*(np.asarray(value, dtype=float) for value in values))
 
-    def compressor(w_c):
-        # The floor and clips only matter far outside the fitted range.
-        from_outdoors = np.maximum(x - w_c, 0.2 * x)
-        t_evap = np.clip(t_out_c - from_outdoors / k.outdoor_ua, *ref.T_EVAP_RANGE_C)
-        t_cond = np.clip(np.maximum(t_cond_air, t_evap + 3), *ref.T_COND_RANGE_C)
-        flow = from_outdoors / (ref.suction_enthalpy(t_evap) - ref.liquid_enthalpy(t_cond))
-        cubed = (ref.pressure(t_cond) / ref.pressure(t_evap) / 6) ** 3
-        work = flow * ref.isentropic_work(t_evap, t_cond) * k.work_factor * (1 + k.pressure_loss * cubed)
-        return work, flow / ref.suction_density(t_evap) * (1 + k.flow_loss * cubed)
 
-    # More work means less heat drawn from outdoors, a warmer evaporator and less work needed.
-    # So work needed minus work assumed falls steadily and has one root, between zero and the
-    # work needed at zero. Regula falsi (Illinois variant) can't lose it. Plain iteration can:
-    # it oscillates when the outdoor coil is small and the weather is cold.
-    lo = np.zeros(np.broadcast(x, t_out_c, t_cond_air).shape)
-    g_lo = compressor(lo)[0]
-    hi = g_lo.copy()
-    g_hi = compressor(hi)[0] - hi
-    side = np.zeros_like(lo)
-    w_c = hi
-    for _ in range(60):
-        w_c = np.where(g_lo > g_hi, (lo * g_hi - hi * g_lo) / np.where(g_lo > g_hi, g_hi - g_lo, 1), hi)
-        work, swept = compressor(w_c)
-        g = work - w_c
-        if np.all(np.abs(g) <= 1e-6 * hi):
-            break
-        above = g > 0
-        g_hi = np.where(above, np.where(side == 1, g_hi / 2, g_hi), g)
-        g_lo = np.where(above, g, np.where(side == -1, g_lo / 2, g_lo))
-        lo, hi = np.where(above, w_c, lo), np.where(above, hi, w_c)
-        side = np.where(above, 1, -1)
-    return w_c + k.standby_power, swept
+def _reduce_outliers(scaled_errors):
+    """Shrinks large errors, so their squares sum to a Student's t likelihood."""
+    return np.sign(scaled_errors) * np.sqrt(
+        _ERROR_DEGREES_OF_FREEDOM * np.log1p(scaled_errors**2 / _ERROR_DEGREES_OF_FREEDOM)
+    )

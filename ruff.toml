@@ -1,0 +1,12 @@
+line-length = 120
+
+[lint]
+select = ["E", "F", "I", "N", "D", "UP", "B"]
+ignore = ["E402", "D105", "D107"]
+pydocstyle.convention = "google"
+
+[format]
+skip-magic-trailing-comma = true
+
+[lint.per-file-ignores]
+"tests/*" = ["D103"]

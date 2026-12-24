@@ -1,159 +1,334 @@
-"""Score the heat pump model on tests it has not seen: `python -m model.validate`
+"""Measures how well the model predicts tests it was not calibrated to.
 
-  held-out     Calibrate on a unit's other tests, predict the ones left out. Repeats at the
-               same conditions are left out together.
-  three-point  Calibrate on three standard rating tests, the kind on a data sheet
-               (maximum at 47 F and 17 F, minimum at 47 F). Predict the rest.
-  unseen       No tests of the unit at all: generic constants.
-  heat, power  Held-out again, but given compressor speed instead of heat output.
-  cold         Maximum output below 5 F, given only maximum output at 5 F and above.
+Running `python -m model.validate` prints the results and saves the error in
+each test to data/validation.csv. It takes about a minute. The errors are:
 
-In every case the generic constants are refitted without the unit being scored.
-Takes under a minute on four cores. Results go to data/validation.csv; docs/ uses them.
+  uncalibrated_cop: Using the typical constants of the other units.
+  three_point_cop: After calibrating to three standard rating tests.
+  calibrated_cop: After calibrating to every test at other conditions.
+  calibrated_heat, calibrated_power: The same, predicting from compressor speed.
+  machine_learning_cop: A Gaussian process trained on the calibration tests.
+  fitted_cop: After calibrating to every test, including the one predicted.
+
+The typical constants are always recalculated without the unit being tested. All
+errors are logarithms of predicted over measured values.
 """
-import os
-import warnings
-from dataclasses import replace
 
-os.environ.setdefault("OMP_NUM_THREADS", "1")   # one process per unit is faster
-from multiprocessing import Pool
+# pylint: disable=wrong-import-position
+import os
+
+# One thread per process is faster, because the processes run in parallel. This
+# must be set before importing NumPy.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import dataclasses
+import itertools
+import multiprocessing
+import warnings
 
 import numpy as np
 import pandas as pd
-from sklearn.gaussian_process import GaussianProcessRegressor
-from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
+from sklearn import gaussian_process
+from sklearn.gaussian_process import kernels
 
-from .calibrate import DATA, fit, heat_error, load_lab, log_error, population, unit_of
-from .heat_pump import HeatPump
+from model import calibrate
+from model.heat_pump import HeatPump
 
-RATING = {"H1N", "H12", "H32", "H11"}
+RESULTS_PATH = calibrate.DATA_DIR / "validation.csv"
 
+# Names of standard rating tests. The number is the outdoor condition (1 is 47 F,
+# 3 is 17 F and 4 is 5 F) and the suffix is the compressor speed.
+_MAX_HEAT_47F_TESTS = ("H1N", "H12")
+_MIN_HEAT_47F_TEST = "H11"
+_MAX_HEAT_17F_TEST = "H32"
+_MAX_HEAT_5F_TEST = "H4x"
+_COLDER_MAX_HEAT_TESTS = ("H5x", "H6x")
+_FROST_TESTS = ("H2v", "Estd", "Emarine")
+_MARINE_FROST_TEST = "Emarine"
 
-def score_unit(unit):
-    d = load_lab()
-    g = d[d["unit"] == unit].copy()
-    prior, spread, _ = population(d[d["unit"] != unit])
-    g["in_sample"] = log_error(fit(g, prior, spread), g)
-    g["unseen"] = log_error(unit_of(g, prior), g)
-    g["held_out"] = g["ml_only"] = g["three_point"] = g["heat"] = g["power"] = np.nan
-    for k in g["group"].unique():
-        out = g["group"] == k
-        hp = fit(g[~out], prior, spread)
-        g.loc[out, "held_out"] = log_error(hp, g[out])
-        if g.loc[~out, "speed_hz"].notna().any():
-            g.loc[out, "heat"], g.loc[out, "power"] = heat_error(hp, g[out])
-        g.loc[out, "ml_only"] = _gaussian_process(g[~out], g[out])
-
-    seen = g["group"].isin(g[g["test"].isin(RATING)]["group"])
-    points = g[g["test"].isin(RATING)].drop_duplicates(["t_out_f", "test"])
-    points = pd.concat([points[points["test"] == "H32"], points[points["test"] == "H11"],
-                        points[points["test"].isin({"H1N", "H12"})].nlargest(1, "heat_kw")])
-    points = points.assign(speed_hz=np.nan)          # data sheets don't give speed
-    if len(points) == 3:
-        g.loc[~seen, "three_point"] = log_error(fit(points, prior, spread), g[~seen])
-    return g
+_ERROR_COLUMNS = (
+    "fitted_cop",
+    "calibrated_cop",
+    "three_point_cop",
+    "uncalibrated_cop",
+    "machine_learning_cop",
+    "calibrated_heat",
+    "calibrated_power",
+)
 
 
-def cold(unit):
-    """Colder than 5 F: hold speed (this model), hold heat, or draw a straight line."""
-    d = load_lab()
-    g = d[d["unit"] == unit]
+def evaluate_unit(unit: str) -> pd.DataFrame:
+    """Predicts the tests of one unit in each of the ways listed above.
+
+    Args:
+        unit: Name of the unit.
+
+    Returns:
+        The tests of the unit, with a column for each type of error.
+    """
+    all_tests = calibrate.load_lab_tests()
+    is_this_unit = all_tests["unit"] == unit
+    tests = all_tests[is_this_unit].copy()
+    constants, log_spread, _ = calibrate.calibrate_population(all_tests[~is_this_unit])
+    tests[list(_ERROR_COLUMNS)] = np.nan
+
+    uncalibrated = calibrate.create_heat_pump(tests, constants)
+    tests["uncalibrated_cop"] = calibrate.compute_cop_errors(uncalibrated, tests)
+    fitted = calibrate.calibrate_unit(tests, constants, log_spread)
+    tests["fitted_cop"] = calibrate.compute_cop_errors(fitted, tests)
+
+    # Tests at the same conditions share a group and are left out together.
+    for group in tests["group"].unique():
+        is_left_out = tests["group"] == group
+        training_tests, left_out_tests = tests[~is_left_out], tests[is_left_out]
+        calibrated = calibrate.calibrate_unit(training_tests, constants, log_spread)
+        tests.loc[is_left_out, "calibrated_cop"] = calibrate.compute_cop_errors(calibrated, left_out_tests)
+        tests.loc[is_left_out, "machine_learning_cop"] = _compute_machine_learning_errors(
+            training_tests, left_out_tests
+        )
+        if training_tests["speed_hz"].notna().any():
+            heat_errors, power_errors = calibrate.compute_heat_and_power_errors(calibrated, left_out_tests)
+            tests.loc[is_left_out, "calibrated_heat"] = heat_errors
+            tests.loc[is_left_out, "calibrated_power"] = power_errors
+
+    rating_tests = _select_rating_tests(tests)
+    if len(rating_tests) == 3:
+        rating_test_names = {*_MAX_HEAT_47F_TESTS, _MIN_HEAT_47F_TEST, _MAX_HEAT_17F_TEST}
+        rating_groups = tests.loc[tests["test"].isin(rating_test_names), "group"]
+        is_new = ~tests["group"].isin(rating_groups)
+        calibrated = calibrate.calibrate_unit(rating_tests, constants, log_spread)
+        tests.loc[is_new, "three_point_cop"] = calibrate.compute_cop_errors(calibrated, tests[is_new])
+    return tests
+
+
+def _select_rating_tests(tests: pd.DataFrame) -> pd.DataFrame:
+    """Selects the tests a data sheet would give, without compressor speeds."""
+    max_heat_47f = tests[tests["test"].isin(_MAX_HEAT_47F_TESTS)].nlargest(1, "heat_kw")
+    min_heat_47f = tests[tests["test"] == _MIN_HEAT_47F_TEST].head(1)
+    max_heat_17f = tests[tests["test"] == _MAX_HEAT_17F_TEST].head(1)
+    return pd.concat([max_heat_17f, min_heat_47f, max_heat_47f]).assign(speed_hz=np.nan)
+
+
+def _compute_machine_learning_errors(training_tests: pd.DataFrame, new_tests: pd.DataFrame) -> np.ndarray:
+    """Predicts COP with a Gaussian process, which knows no physics."""
+
+    def get_features(tests):
+        # Scaled so that a change of 1 matters about equally in each.
+        return np.column_stack(
+            [
+                tests["outdoor_temp_c"] / 15,
+                tests["indoor_temp_c"] / 5,
+                2 * np.log(tests["heat_kw"] / tests["nominal_heat_kw"]),
+                2.5 * np.log(tests["airflow_fraction"]),
+            ]
+        )
+
+    signal = kernels.ConstantKernel(0.1, (1e-3, 3)) * kernels.RBF([2] * 4, (0.3, 30))
+    noise = kernels.WhiteKernel(0.002, (2e-4, 0.05))
+    log_cop = np.log(training_tests["cop"])
+    with warnings.catch_warnings():
+        # It warns when a length scale reaches its bound, which is harmless.
+        warnings.simplefilter("ignore")
+        regressor = gaussian_process.GaussianProcessRegressor(signal + noise)
+        regressor.fit(get_features(training_tests), log_cop - log_cop.mean())
+    predicted_log_cop = regressor.predict(get_features(new_tests)) + log_cop.mean()
+    return predicted_log_cop - np.log(new_tests["cop"].to_numpy())
+
+
+def evaluate_cold_max_heat(unit: str) -> pd.DataFrame:
+    """Predicts maximum heat below 5 F from maximum heat at 5 F and above.
+
+    Args:
+        unit: Name of the unit.
+
+    Returns:
+        One row per test below 5 F, with the error of the model and of two simpler
+        methods. Empty if the unit was not tested at 5 F.
+    """
+    all_tests = calibrate.load_lab_tests()
+    is_this_unit = all_tests["unit"] == unit
+    tests = all_tests[is_this_unit]
+    if not tests["test"].eq(_MAX_HEAT_5F_TEST).any():
+        return pd.DataFrame()
+
+    is_known = tests["test"].isin([*_MAX_HEAT_47F_TESTS, _MAX_HEAT_5F_TEST])
+    max_heat_by_temp = tests[is_known].groupby("outdoor_temp_c")["heat_kw"].max().sort_index()
+    known_temps_c = max_heat_by_temp.index.to_numpy()
+    known_heats_kw = max_heat_by_temp.to_numpy()
+
+    constants, _, _ = calibrate.calibrate_population(all_tests[~is_this_unit])
+    heat_pump = dataclasses.replace(
+        calibrate.create_heat_pump(tests, constants), has_frost_losses=False, shutoff_temp_c=-40.0
+    ).calibrate_max_heat(known_temps_c, known_heats_kw, indoor_temp_c=21.1)
+
     rows = []
-    if g["test"].eq("H4x").any():
-        prior, _, _ = population(d[d["unit"] != unit])
-        top = g[g["test"].isin(["H1N", "H12", "H4x"])].sort_values("heat_kw").groupby("t_out_c").last().reset_index()
-        hp = replace(unit_of(g, prior).with_capacity(top["t_out_c"], top["heat_kw"], 21.1), defrost=False, t_min_c=-40)
-        t, q = top["t_out_c"].values, top["heat_kw"].values
-        for r in g[g["test"].isin(["H5x", "H6x"])].itertuples():
-            guess = {"model": float(hp.capacity(r.t_out_c, r.t_in_c)), "same heat as at 5 F": q[0],
-                     "straight line": q[0] + (q[1] - q[0]) / (t[1] - t[0]) * (r.t_out_c - t[0])}
-            rows.append({"unit": unit, "test": r.test, **{k: np.log(v / r.heat_kw) for k, v in guess.items()}})
+    for test in tests[tests["test"].isin(_COLDER_MAX_HEAT_TESTS)].itertuples():
+        predictions_kw = {
+            "model": float(heat_pump.compute_max_heat(test.outdoor_temp_c, test.indoor_temp_c)),
+            "constant": known_heats_kw[0],
+            "straight_line": extrapolate_line(test.outdoor_temp_c, known_temps_c, known_heats_kw),
+        }
+        errors = {method: np.log(heat_kw / test.heat_kw) for method, heat_kw in predictions_kw.items()}
+        rows.append({"unit": unit, "test": test.test, **errors})
     return pd.DataFrame(rows)
 
 
-def _gaussian_process(train, test):
-    """No physics: a smooth function of temperatures, load and airflow, for comparison."""
-    def x(g):
-        return np.c_[g["t_out_c"] / 15, g["t_in_c"] / 5, 2 * np.log(g["heat_kw"] / g["max_heat_kw"]),
-                     2.5 * np.log(g["airflow"])]
-    y, kernel = np.log(train["cop"]), ConstantKernel(0.1, (1e-3, 3)) * RBF([2] * 4, (0.3, 30)) \
-        + WhiteKernel(0.002, (2e-4, 0.05))
-    with warnings.catch_warnings():       # it grumbles when a length scale hits its bound
-        warnings.simplefilter("ignore")
-        gp = GaussianProcessRegressor(kernel).fit(x(train), y - y.mean())
-    return gp.predict(x(test)) + y.mean() - np.log(test["cop"].values)
+def extrapolate_line(x, known_x, known_y):
+    """Extends the straight line through the first two known points."""
+    slope = (known_y[1] - known_y[0]) / (known_x[1] - known_x[0])
+    return known_y[0] + slope * (x - known_x[0])
 
 
-def marsik():
-    """Four unidentified units from another lab; generic constants, automatic fan."""
-    m = pd.read_csv(DATA / "marsik_2023_fig4.csv", comment="#")
-    return np.log(HeatPump(1.0).steady_cop(m["load_fraction"].values, m["t_out_c"].values) / m["cop"].values)
+def _load_marsik_measurements() -> pd.DataFrame:
+    return pd.read_csv(calibrate.DATA_DIR / "marsik_2023_fig4.csv", comment="#")
 
 
-def marsik_equation():
-    """Equation 2 of Marsik et al., on the same points."""
-    m = pd.read_csv(DATA / "marsik_2023_fig4.csv", comment="#")
-    t, x = m["t_out_c"], m["load_fraction"]
-    return np.log((-7.46 * (x - 0.0047 * t - 0.477) ** 2 + 0.0941 * t + 4.34) / m["cop"].values)
+def compute_marsik_errors() -> np.ndarray:
+    """Computes COP errors of an uncalibrated heat pump on independent data.
+
+    The data are for four unidentified units tested in Alaska
+    (https://doi.org/10.3390/su15031880).
+
+    Returns:
+        Logarithm of predicted over measured COP.
+    """
+    measurements = _load_marsik_measurements()
+    # A nominal heat of 1 kW makes heat output equal to the load fraction.
+    predicted_cop = HeatPump(nominal_heat_kw=1.0).compute_steady_cop(
+        measurements["load_fraction"].to_numpy(), measurements["outdoor_temp_c"].to_numpy()
+    )
+    return np.log(predicted_cop / measurements["cop"].to_numpy())
 
 
-def repeatability(d):
-    """Spread between tests of one unit that match in temperature, output (5%) and airflow (10%)."""
-    diffs = []
-    for _, g in d.groupby("group"):
-        r = list(g.itertuples())
-        for i, a in enumerate(r):
-            diffs += [np.log(a.cop / b.cop) for b in r[i + 1:]
-                      if abs(a.t_out_f - b.t_out_f) <= 1.1 and abs(a.t_in_f - b.t_in_f) <= 1.6
-                      and abs(np.log(a.heat_kw / b.heat_kw)) < 0.05 and abs(np.log(a.airflow / b.airflow)) < 0.1]
-    diffs = np.array(diffs)
-    return {"pairs": len(diffs), "typical": 1.4826 * np.median(np.abs(diffs)) / 2 ** 0.5,
-            "rms": np.sqrt(np.mean(diffs ** 2) / 2)}
+def compute_marsik_equation_errors() -> np.ndarray:
+    """Computes the errors of the equation Marsik et al. fitted to their data."""
+    measurements = _load_marsik_measurements()
+    outdoor_temp_c = measurements["outdoor_temp_c"]
+    best_load_fraction = 0.0047 * outdoor_temp_c + 0.477
+    predicted_cop = 4.34 + 0.0941 * outdoor_temp_c - 7.46 * (measurements["load_fraction"] - best_load_fraction) ** 2
+    return np.log(predicted_cop / measurements["cop"]).to_numpy()
 
 
-def frost(d_all, units):
-    """Measured COP / frost-free prediction for the frosting tests near freezing."""
-    f = d_all[d_all["test"].isin(["H2v", "Estd", "Emarine"])]
-    return pd.concat([g.assign(factor=np.exp(-log_error(units[u], g)), heat_factor=np.exp(-heat_error(units[u], g)[0]))
-                      for u, g in f.groupby("unit")])
+def compute_repeatability(tests: pd.DataFrame) -> dict[str, float]:
+    """Estimates the measurement scatter from pairs of nearly identical tests.
+
+    Args:
+        tests: Laboratory tests.
+
+    Returns:
+        The number of pairs, and the typical and RMS scatter of one test.
+    """
+    log_cop_differences = []
+    for _, group_tests in tests.groupby("group"):
+        for first, second in itertools.combinations(group_tests.itertuples(), 2):
+            if (
+                abs(first.outdoor_temp_f - second.outdoor_temp_f) <= 1.1
+                and abs(first.indoor_temp_f - second.indoor_temp_f) <= 1.6
+                and abs(np.log(first.heat_kw / second.heat_kw)) < 0.05
+                and abs(np.log(first.airflow_fraction / second.airflow_fraction)) < 0.1
+            ):
+                log_cop_differences.append(np.log(first.cop / second.cop))
+    differences = np.array(log_cop_differences)
+    # A difference has the scatter of two tests, hence the square roots of 2. The
+    # factor 1.4826 converts a median deviation to a standard deviation.
+    return {
+        "pairs": len(differences),
+        "typical": 1.4826 * np.median(np.abs(differences)) / np.sqrt(2),
+        "rms": np.sqrt(np.mean(differences**2) / 2),
+    }
 
 
-def summary(e):
-    a = np.abs(np.asarray(e, float))
-    a = a[np.isfinite(a)]
-    return {"n": len(a), "median": np.median(a), "mean": a.mean(), "rms": np.sqrt((a ** 2).mean()),
-            "within_5pct": (a < 0.05).mean(), "within_10pct": (a < 0.10).mean()}
+def compute_frost_factors() -> pd.DataFrame:
+    """Compares frosting tests near freezing with frost-free predictions.
+
+    Returns:
+        The frosting tests, with measured over predicted COP and heat.
+    """
+    heat_pumps = calibrate.calibrate_population(calibrate.load_lab_tests()).heat_pumps
+    all_tests = calibrate.load_lab_tests(steady_only=False)
+    frost_tests = all_tests[all_tests["test"].isin(_FROST_TESTS)]
+    results = []
+    for unit, tests in frost_tests.groupby("unit"):
+        cop_errors = calibrate.compute_cop_errors(heat_pumps[unit], tests)
+        heat_errors, _ = calibrate.compute_heat_and_power_errors(heat_pumps[unit], tests)
+        results.append(tests.assign(cop_factor=np.exp(-cop_errors), heat_factor=np.exp(-heat_errors)))
+    return pd.concat(results)
 
 
-def main():
-    d = load_lab()
-    with Pool(min(4, os.cpu_count() or 1)) as pool:
-        names = sorted(d["unit"].unique())
-        later = pool.map_async(cold, names, chunksize=1)
-        r = pd.concat(pool.map(score_unit, names, chunksize=1))
-        c = pd.concat(later.get())
-    r.to_csv(DATA / "validation.csv", index=False, float_format="%.5g")
-    cols = ["in_sample", "held_out", "three_point", "unseen", "ml_only", "heat", "power"]
-    print(pd.DataFrame({**{c: summary(r[c]) for c in cols}, 
-                        "unseen, three-point tests": summary(r.loc[r["three_point"].notna(), "unseen"]),
-                        "marsik": summary(marsik()), "marsik own equation": summary(marsik_equation())}).T.round(3).to_string())
-    shifted = r["unseen"] - r.groupby("unit")["unseen"].transform("mean")
-    total = (r["unseen"] ** 2).sum()
-    print("\nSquared error of the generic model removed by one multiplier per unit: %.0f%%, by a full fit: %.0f%%"
-          % (100 * (1 - (shifted ** 2).sum() / total), 100 * (1 - (r["in_sample"] ** 2).sum() / total)))
-    print("\nHeld-out error by unit")
-    print(pd.DataFrame({u: summary(g["held_out"]) for u, g in r.groupby("unit")}).T.round(3).to_string())
-    print(pd.DataFrame({u: summary(g["heat"]) for u, g in r.groupby("unit") if g["heat"].notna().any()}).T.round(3).to_string())
-    print("\nMaximum output below 5 F\n", c.round(3).to_string(index=False))
-    print(pd.DataFrame({k: summary(c[k]) for k in c.columns[2:]}).T.round(3).to_string())
-    print("\nRepeatability", {k: round(float(v), 3) for k, v in repeatability(d).items()})
-    f = frost(load_lab(False), population(d)[2])
-    print("\nFrost factor\n", f.pivot_table(index="unit", columns="test", values="factor").round(3).to_string())
-    print(f.groupby("test")[["factor", "heat_factor"]].agg(["count", "median", "min", "max"]).round(3).to_string())
-    damp = f[f["test"] != "Emarine"]
-    print("Excluding Emarine: COP %.3f, heat %.3f" % (damp["factor"].median(), damp["heat_factor"].median()))
-    print("\nBias, mean ln(pred/meas): marsik %.3f, unseen %.3f, held-out %.3f"
-          % (marsik().mean(), r["unseen"].mean(), r["held_out"].mean()))
+def summarize_errors(errors) -> dict[str, float]:
+    """Computes statistics of the size of the errors, ignoring NaN."""
+    sizes = np.abs(np.asarray(errors, dtype=float))
+    sizes = sizes[np.isfinite(sizes)]
+    return {
+        "tests": len(sizes),
+        "median": np.median(sizes),
+        "mean": sizes.mean(),
+        "rms": np.sqrt((sizes**2).mean()),
+        "within_5pct": (sizes < 0.05).mean(),
+        "within_10pct": (sizes < 0.10).mean(),
+    }
+
+
+def format_error_table(errors_by_name: dict) -> str:
+    """Formats the statistics of several sets of errors as a table."""
+    statistics = {name: summarize_errors(errors) for name, errors in errors_by_name.items()}
+    return pd.DataFrame(statistics).T.round(3).to_string()
+
+
+def _print_accuracy(results: pd.DataFrame) -> None:
+    errors_by_name = {name: results[name] for name in _ERROR_COLUMNS}
+    has_three_point_error = results["three_point_cop"].notna()
+    errors_by_name["uncalibrated_cop, three-point tests"] = results.loc[has_three_point_error, "uncalibrated_cop"]
+    errors_by_name["marsik, uncalibrated"] = compute_marsik_errors()
+    errors_by_name["marsik, their equation"] = compute_marsik_equation_errors()
+    print("Accuracy\n" + format_error_table(errors_by_name))
+
+    print("\nCalibrated COP by unit")
+    print(format_error_table({unit: tests["calibrated_cop"] for unit, tests in results.groupby("unit")}))
+    print("\nCalibrated heat output by unit")
+    tests_with_speed = results[results["calibrated_heat"].notna()]
+    print(format_error_table({unit: tests["calibrated_heat"] for unit, tests in tests_with_speed.groupby("unit")}))
+
+
+def _print_unit_differences(results: pd.DataFrame) -> None:
+    uncalibrated = results["uncalibrated_cop"]
+    unit_averages = results.groupby("unit")["uncalibrated_cop"].transform("mean")
+    total = (uncalibrated**2).sum()
+    removed_by_multiplier = 1 - ((uncalibrated - unit_averages) ** 2).sum() / total
+    removed_by_fit = 1 - (results["fitted_cop"] ** 2).sum() / total
+    print("\nSquared error of the uncalibrated model removed by")
+    print(f"  one multiplier per unit: {removed_by_multiplier:.0%}")
+    print(f"  calibrating each unit:   {removed_by_fit:.0%}")
+
+
+def _print_frost_factors() -> None:
+    frost_tests = compute_frost_factors()
+    print("\nMeasured performance with frost, relative to a clean coil")
+    statistics = ["count", "median", "min", "max"]
+    print(frost_tests.groupby("test")[["cop_factor", "heat_factor"]].agg(statistics).round(3).to_string())
+    is_standard = frost_tests["test"] != _MARINE_FROST_TEST
+    print("Median without the marine test:")
+    print(frost_tests.loc[is_standard, ["cop_factor", "heat_factor"]].median().round(3).to_string())
+
+
+def main() -> None:
+    """Runs the validation, then prints and saves the results."""
+    units = sorted(calibrate.load_lab_tests()["unit"].unique())
+    with multiprocessing.Pool(min(4, os.cpu_count() or 1)) as pool:
+        pending_cold_results = pool.map_async(evaluate_cold_max_heat, units, chunksize=1)
+        results = pd.concat(pool.map(evaluate_unit, units, chunksize=1))
+        cold_results = pd.concat(pending_cold_results.get())
+    results.to_csv(RESULTS_PATH, index=False, float_format="%.5g")
+
+    _print_accuracy(results)
+    _print_unit_differences(results)
+    print("\nMaximum heat below 5 F")
+    print(cold_results.round(3).to_string(index=False))
+    print(format_error_table({method: cold_results[method] for method in ("model", "constant", "straight_line")}))
+    print("\nScatter between repeated tests")
+    for name, value in compute_repeatability(results).items():
+        print(f"  {name}: {value:.3g}")
+    _print_frost_factors()
 
 
 if __name__ == "__main__":

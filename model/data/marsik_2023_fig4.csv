@@ -1,6 +1,6 @@
 # Marsik et al. 2023, Sustainability 15(3) 1880, Figure 4 (CC BY 4.0). Digitized; load is a fraction of each unit's peak output.
 # read = auto (located by dot color) or by_eye (overlapping dots). Reading error about 0.005 in load, 0.02 in COP.
-t_out_c,load_fraction,cop,read
+outdoor_temp_c,load_fraction,cop,read
 10,0.154,5.07,auto
 10,0.231,4.88,auto
 10,0.469,5.57,auto

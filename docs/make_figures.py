@@ -1,4 +1,4 @@
-"""Draws the figures in heat-pump-model.md.
+"""Draws the figures in heat-pump-model.md and oil-boiler-model.md.
 
 Usage: python -m docs.make_figures [path/to/neep.xlsx]
 
@@ -15,7 +15,8 @@ import pandas as pd
 from CoolProp import CoolProp
 from matplotlib import pyplot as plt
 
-from model import calibrate, makers, refrigerant, validate
+from model import calibrate, makers, refrigerant, validate, validate_boiler
+from model.boiler import BoilerControl, OilBoiler
 from model.heat_pump import HeatPump
 
 _FIGURES_DIR = pathlib.Path(__file__).parent / "figures"
@@ -203,6 +204,85 @@ def draw_brands(neep_path: str) -> None:
     _save(figure, "brands.png")
 
 
+def draw_boiler_part_load() -> None:
+    """Draws efficiency against load for three boilers, with their tests."""
+    tests, units = validate_boiler.load_boiler_tests(), validate_boiler.load_boiler_units()
+    heat_fractions = np.linspace(0.001, 1, 400)
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    for unit, color, label in (
+        ("3", _AQUA, "Cooled after each call (unit 3)"),
+        ("1", _BLUE, "Kept warm (unit 1)"),
+        ("10", _ORANGE, "Kept warm, 22 years old (unit 10)"),
+    ):
+        unit_tests = tests[(tests["unit"] == unit) & (tests["heat_kw"] > 0)]
+        nominal_heat_kw = unit_tests.loc[unit_tests["mode"] == "steady", "heat_kw"].mean()
+        boiler = validate_boiler.calibrate_boiler(tests[tests["unit"] == unit], nominal_heat_kw)
+        efficiency = boiler.run_at_load(heat_fractions * nominal_heat_kw).efficiency
+        axes.plot(100 * heat_fractions, 100 * efficiency, color=color, label=label)
+        axes.scatter(
+            100 * unit_tests["heat_kw"] / nominal_heat_kw,
+            100 * unit_tests["heat_kw"] / unit_tests["fuel_kw"],
+            color=color,
+            zorder=3,
+            **_DOT_STYLE,
+        )
+    label_pct = units.loc["10", "afue_pct"]
+    axes.axhline(label_pct, **_REFERENCE_LINE_STYLE)
+    axes.text(101, label_pct + 1.5, "Label rating of units 1 and 10: 84%", color=_GRAY, ha="right")
+    axes.set(xlabel="Heat output, % of maximum", ylabel="Efficiency, %", xlim=(0, 102), ylim=(0, 100))
+    axes.legend(loc="lower right")
+    _save(figure, "boiler_load.png")
+
+
+def draw_boiler_label_gap() -> None:
+    """Draws the label rating of each oil boiler against its annual efficiency."""
+    tests, units = validate_boiler.load_boiler_tests(), validate_boiler.load_boiler_units()
+    full_load_hours = validate_boiler.compute_source_full_load_hours(units, 3)
+    fitted = validate_boiler.fit_units(tests, units)
+    annual = validate_boiler.evaluate_annual_methods(fitted, full_load_hours).sort_values("annual_efficiency")
+    labels = [f"{units.loc[unit, 'description'].capitalize()} ({unit})" for unit in annual.index]
+    labels = [
+        f"{label[:-1]}, {units.loc[unit, 'hot_water']} hot water)" if unit.startswith("12") else label
+        for label, unit in zip(labels, annual.index, strict=True)
+    ]
+    positions = np.arange(len(annual))
+    annual_pct = 100 * annual["annual_efficiency"]
+    label_pct = units.loc[annual.index, "afue_pct"]
+
+    figure, axes = plt.subplots(figsize=(7, 4))
+    axes.hlines(positions, annual_pct, label_pct, color=_LIGHT_GRAY, linewidth=3)
+    axes.scatter(annual_pct, positions, color=_BLUE, label="Annual, with hot water", zorder=3, **_DOT_STYLE)
+    axes.scatter(label_pct, positions, color=_ORANGE, label="Label rating (AFUE)", zorder=3, **_DOT_STYLE)
+    axes.set_yticks(positions, labels)
+    axes.grid(axis="y", visible=False)
+    axes.set(xlabel="Efficiency, %", xlim=(50, 92))
+    axes.legend(loc="upper left", bbox_to_anchor=(0, -0.15), ncols=2)
+    _save(figure, "boiler_label.png")
+
+
+def draw_boiler_size() -> None:
+    """Draws annual efficiency against boiler size for three kinds of control."""
+    size_ratios = np.linspace(1, 5, 100)
+    hours_at_right_size = validate_boiler.compute_source_full_load_hours(validate_boiler.load_boiler_units(), 1)
+    figure, axes = plt.subplots(figsize=(7, 4))
+    for control, color, label in (
+        (BoilerControl.COLD_START, _AQUA, "Cold start or purge"),
+        (BoilerControl.TANK, _ORANGE, "Water heater or combined tank"),
+        (BoilerControl.KEPT_WARM, _BLUE, "Kept warm"),
+    ):
+        boiler = OilBoiler.from_inspection(nominal_heat_kw=1.0, combustion_efficiency=0.84, control=control)
+        efficiency = boiler.run_at_load(hours_at_right_size / size_ratios / 8760).efficiency
+        axes.plot(size_ratios, 100 * efficiency, color=color, label=label)
+    axes.set(
+        xlabel="Boiler output divided by the most heat the house needs",
+        ylabel="Annual efficiency, %",
+        ylim=(50, 85),
+        xticks=range(1, 6),
+    )
+    axes.legend(loc="lower left")
+    _save(figure, "boiler_size.png")
+
+
 def main() -> None:
     """Draws all the figures."""
     matplotlib.use("Agg")
@@ -213,6 +293,9 @@ def main() -> None:
     draw_error_by_unit(results)
     draw_operating_map()
     draw_heat_predictions(results)
+    draw_boiler_part_load()
+    draw_boiler_label_gap()
+    draw_boiler_size()
     if len(sys.argv) > 1:
         draw_brands(sys.argv[1])
 

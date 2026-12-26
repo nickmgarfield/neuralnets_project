@@ -1,0 +1,19 @@
+# Systems tested in Butcher (2007), from Tables 1 to 3 and Appendices 1 to 12, https://doi.org/10.2172/924431
+# afue_pct: printed label rating, blank if the unit was not rated. combustion_pct: from flue gas analysis, Table 2.
+# control: kept_warm = kept hot between calls for heat; cold_start = allowed to cool, or purged of heat, after each call; tank = water heater or combined unit.
+# annual_*x_pct: annual efficiency calculated by the source for a house in Harrisburg with hot water, for a unit 2 or 3 times larger than needed.
+# annual_oil_gal: from the same calculation at 2 times. Unit 12's steady state efficiency (78%) was measured but its test is not tabulated.
+unit,fuel,description,hot_water,control,afue_pct,combustion_pct,steady_pct,idle_pct,annual_2x_pct,annual_3x_pct,annual_oil_gal
+1,oil,cast iron,tankless,kept_warm,83.9,85.5,83.7,1.2,77.9,74.9,897
+2,oil,cast iron,indirect,kept_warm,84.0,84.6,78.4,2.1,72.9,65.1,1007
+3,oil,steel with thermal purge,indirect,cold_start,87.5,88.1,86.5,0.15,85.7,85.3,816
+4,oil,condensing steel,indirect,kept_warm,,95.0,92.0,1.5,84.2,80.3,830
+5,oil,well insulated cast iron,indirect,cold_start,86.5,88.3,87.5,0.69,84.4,82.7,828
+6,oil,water heater also used for heating,tank,tank,,83.9,81.5,1.2,75.9,73.0,921
+7,oil,combined heating and hot water tanks,tank,tank,82.8,82.6,79.5,0.8,75.8,73.8,923
+8,gas,cast iron with atmospheric burner,tankless,kept_warm,81.0,77.6,72.5,1.7,65.6,62.2,1065
+9,gas,water heater with atmospheric burner,tank,tank,,77.0,74.5,0.65,,,
+10,oil,cast iron after 22 years of use,tankless,kept_warm,84.0,79.7,72.8,2.1,64.5,60.4,1085
+11,gas,condensing with modulating burner,indirect,cold_start,95.0,93.6,88.5,0.60,85.3,83.6,819
+12a,oil,cast iron,tankless,kept_warm,83.5,82.5,78.0,4.87,60.0,52.9,1165
+12b,oil,cast iron,indirect,kept_warm,83.5,82.5,78.0,1.16,72.8,70.1,960

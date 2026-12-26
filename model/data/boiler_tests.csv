@@ -1,0 +1,147 @@
+# Tests of 12 integrated heating and hot water systems, transcribed from Tables A1-1 to A12-1 of
+# Butcher (2007), Performance of Integrated Hydronic Heating Systems, BNL-79814-2008-IR, https://doi.org/10.2172/924431
+# mode: steady = burner on continuously; heating, hot_water, mixed = part load; idle = no load.
+# input_btuh and output_btuh are averages over the test. boiler_temp_f is the maximum during the test, blank if not reported.
+# representative = 0: run at an unusual draft or temperature, or without the hot water tank. The reason is in note.
+unit,test,mode,input_btuh,output_btuh,reported_efficiency_pct,boiler_temp_f,representative,note
+1,1-1,steady,203998,170706,83.68,,1,
+1,1-2,idle,1805,0,0,,1,
+1,1-3,heating,20116,15000,74.57,,1,
+1,1-4,heating,59504,48543,81.58,,1,
+1,1-5,heating,11503,7879.15,68.50,,1,
+1,1-6,idle,2384,0,0,,1,
+1,1-7,hot_water,8425,5305,62.97,,1,
+1,1-8,hot_water,3563,1511,42.41,,1,
+1,1-9,hot_water,8500,5179,60.93,,1,
+1,1-10,heating,16940,13025,76.89,,1,
+1,1-11,heating,18189,13973,76.82,,1,
+1,1-12,heating,6205,3229.3,52.04,,1,
+1,1-13,heating,19302,14175,73.44,,1,
+1,1-14,mixed,16573,11594,69.96,,1,
+1,1-15,hot_water,9210,5899.8,64.06,,1,
+1,1-16,hot_water,3525,1474.95,41.84,,1,
+1,1-17,heating,26413,19941,75.50,,1,
+1,1-18,mixed,34131,26682.5,78.18,,1,
+2,2-1,steady,102781,80619,78.44,,1,
+2,2-2,idle,4111.2,0,0,180,0,boiler only at high temperature; draft study
+2,2-3,idle,5139.1,0,0,180,0,boiler only at high temperature; draft study
+2,2-4,idle,6166.9,0,0,180,0,boiler only at high temperature; draft study
+2,2-5,idle,7194.7,0,0,180,0,boiler only at high temperature; draft study
+2,2-6,idle,8222.5,0,0,180,0,boiler only at high temperature; draft study
+2,2-7,heating,17060,11821,69.29,,1,
+2,2-8,heating,28484,23907,83.93,,1,
+2,2-9,heating,60286,44138,73.21,,1,
+2,2-10,steady,102781,82535,80.30,,1,
+2,2-11,steady,102781,82334,80.11,,1,
+2,2-12,heating,8874.6,5836,65.76,,1,
+2,2-13,hot_water,14438,8586,59.47,,1,
+2,2-14,idle,1943,0,0,,1,
+2,2-15,hot_water,10466,6303,60.22,,1,
+2,2-16,idle,1901,0,0,,1,cold start mode
+3,3-1,idle,166.5,0,0,,1,
+3,3-2,steady,109401,94398,86.29,,1,
+3,3-3,heating,17931,14749,82.25,,1,
+3,3-4,heating,8920,7035,78.87,,1,
+3,3-5,heating,34923,28826,82.54,,1,
+3,3-6,idle,292,0,0,,1,
+3,3-7,heating,72402,60783,83.95,,1,
+3,3-8,heating,54149,45728,84.45,,1,
+3,3-9,heating,12312,10189,82.76,,1,
+3,3-10,hot_water,5896,4701,79.73,,1,
+3,3-11,hot_water,3193,2303,72.13,,1,
+4,4-1,steady,77658,70746,91.10,120,0,low water temperature; condensing
+4,4-2,steady,77658,68727,88.50,164,1,
+4,4-3,steady,77658,68339,88.00,177,1,
+4,4-4,steady,77658,71445,92.00,136,0,low water temperature; condensing
+4,4-5,steady,77658,72454,93.30,131,0,low water temperature; condensing
+4,4-6,idle,868,0,0,157,0,boiler only
+4,4-7,idle,1168.1,0,0,140,1,
+4,4-8,heating,7489,4600,61.42,157,1,
+4,4-9,heating,12619,10498,83.19,168,1,
+4,4-10,hot_water,7255,6208,85.57,183,1,
+4,4-11,hot_water,2833,1555,54.89,180,1,
+4,4-12,heating,36899,31955,86.60,180,1,
+4,4-13,hot_water,3641,2285,62.76,180,1,
+5,5-1,steady,122794,107407.6,87.47,138,0,low water temperature
+5,5-2,steady,124066.8,107963,87.02,152,1,
+5,5-3,steady,124761,108138.7,86.68,160,1,
+5,5-4,steady,124877,108893,87.20,175,1,
+5,5-5,steady,124877,110525,88.51,143,0,low water temperature
+5,5-6,hot_water,2593.6,1778.3,68.56,,1,
+5,5-7,heating,21106.8,11397.25,54.00,180,1,
+5,5-8,heating,14094,9679,68.67,150,1,
+5,5-9,heating,18093,17530,96.89,130,0,low water temperature
+5,5-10,steady,110341,95940,86.95,143,0,low water temperature
+5,5-11,steady,110584,96184,86.98,160,1,
+5,5-12,steady,110574,95687,86.54,177,1,condition printed as idle in the source; the values show steady firing
+5,5-13,heating,6159,4930,80.05,130,0,low water temperature
+5,5-14,heating,19126,16118.4,84.27,130,0,low water temperature
+5,5-15,heating,27791,23717.2,85.34,130,0,low water temperature
+5,5-16,heating,23128,18421.5,79.65,180,1,
+5,5-17,heating,32620,26974.9,82.69,180,1,
+5,5-18,heating,8775,6245.6,71.17,180,1,
+5,5-idle,idle,546,0,0,,1,from the text of Appendix 5; not in the table
+6,6-1,idle,636.612,0,0,,1,
+6,6-2,steady,110565,88937,80.44,,1,
+6,6-3,steady,110565,90058,81.45,,1,
+6,6-4,heating,20088,15209,75.72,,1,
+6,6-5,heating,28233,21771,77.11,,1,
+6,6-6,heating,6594,3184,48.29,,1,
+6,6-7,idle,895,0,0,,1,
+6,6-8,hot_water,3560,1568,44.04,,1,
+6,6-9,heating,3768,2898,76.90,,1,
+6,6-10,heating,1587,1070.5,67.45,,1,
+6,6-11,hot_water,6496,4051,62.36,170,0,very high tank temperature
+6,6-12,hot_water,13931,8997,64.58,170,0,very high tank temperature
+6,6-13,heating,31992,24851,77.68,,1,
+6,6-14,heating,46075,35953,78.03,,1,
+6,6-15,heating,10058,7633.62,75.90,,1,
+6,6-16,hot_water,4871,3371,69.21,,1,
+6,6-17,hot_water,9458,6740,71.26,,1,
+7,7-1,idle,1123,0,0,160,1,
+7,7-2,hot_water,5747,2544,44.27,177,1,
+7,7-3,steady,138226,111183.6,80.44,151,1,
+7,7-4,steady,138226,109815,79.45,177,1,
+7,7-5,heating,46185.3,36470.9,78.97,140,1,
+7,7-6,heating,68693.7,54620,79.51,153,1,
+7,7-7,heating,13212.3,9607.7,72.72,150,1,
+7,7-8,hot_water,4273.5,2572.7,60.20,180,1,
+7,7-9,hot_water,8473,5580.8,65.87,180,1,
+8,8-1,heating,37058,26682,72.00,170,1,
+8,8-2,heating,58705,41300,70.35,171,1,
+8,8-3,heating,11517,7054,61.25,157,1,
+8,8-4,idle,2023,0,0,168,1,
+8,8-5,hot_water,7879,3635,46.14,163,1,
+8,8-6,hot_water,13312,7935,59.61,160,1,
+8,8-7,steady,119028,86065,72.31,143,1,
+8,8-8,steady,119028,85252,71.62,177,1,
+8,8-9,steady,119028,86237,72.45,155,1,
+8,8-10,hot_water,4388,1282,29.23,163,1,
+8,8-11,idle,1061,0,0,141,0,low water temperature
+9,9-1,idle,200,0,0,,1,
+9,9-2,steady,30772,22726,73.85,,1,
+9,9-3,hot_water,5233,3146,60.12,,1,
+9,9-4,hot_water,10308,7002.4,67.93,,1,
+9,9-5,hot_water,6295,3651,58.00,,1,
+9,9-6,hot_water,12804,8566,66.90,,1,
+9,9-7,steady,30512,23362,76.57,,1,
+9,9-8,hot_water,1805,844,46.76,,1,
+9,9-9,hot_water,1053,573,54.37,,1,
+10,10-1,idle,2766,0,0,170,1,
+10,10-2,steady,153666,112284,73.1,143,1,
+10,10-3,idle,3212,0,0,,0,elevated draft
+10,10-4,steady,152856,112770,73.8,148,1,
+10,10-5,heating,49848,34745,69.7,163,1,
+10,10-6,heating,75307,53686,71.3,160,1,
+10,10-7,heating,16833,10112,60.1,143,1,
+11,11-1,steady,160920,142361,88.50,149,1,
+11,11-2,steady,161220,138689,86.0,172,1,
+11,11-3,steady,65127,56290,86.4,151,0,burner at low fire
+11,11-4,steady,66417,60461,91.0,121,0,burner at low fire
+11,11-5,steady,67480,60747,90.0,126,0,burner at low fire
+11,11-6,steady,107400,93907,87.4,141,0,burner at medium fire
+11,11-7,idle,1552,0,0,153,0,boiler only
+11,11-8,idle,7761,0,0,195,0,boiler only at high temperature
+11,11-9,idle,929,0,0,180,1,
+12a,12-1,idle,4915,0,0,178,1,
+12b,12-2,idle,1168,0,0,177,1,

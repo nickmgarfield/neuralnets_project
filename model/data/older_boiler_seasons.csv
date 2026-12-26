@@ -1,0 +1,20 @@
+# Seasonal efficiency of four oil boilers sold in the 1970s, for heating only in New York City, by size relative to need.
+# From Tables 1a to 4 of Batey et al. (1978), https://www.osti.gov/biblio/6483756. The source calculated these from
+# laboratory tests of each boiler. Checked against the annual fuel use in the same tables.
+boiler,size_ratio,seasonal_efficiency
+dry base steel,1,0.631
+dry base steel,2,0.555
+dry base steel,3,0.488
+dry base steel,4,0.435
+dry base cast iron,1,0.705
+dry base cast iron,2,0.642
+dry base cast iron,3,0.587
+dry base cast iron,4,0.542
+wet base steel,1,0.785
+wet base steel,2,0.741
+wet base steel,3,0.697
+wet base steel,4,0.657
+wet base cast iron,1,0.784
+wet base cast iron,2,0.744
+wet base cast iron,3,0.702
+wet base cast iron,4,0.662

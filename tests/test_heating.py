@@ -41,8 +41,9 @@ def test_energy_balance_and_comfort():
     r = solve(t, np.zeros(24), HOURS, cfg)
     h = cfg["house"]
     prev = np.r_[(cfg["comfort"]["usual"] - 32) / 1.8, r["tin"][:-1]]
-    stored = h["ua_kw_per_c"] * h["time_constant_h"] * (r["tin"] - prev)
-    assert np.allclose(stored, r["heat"] + h["internal_gain_kw"] - h["ua_kw_per_c"] * (prev - t), atol=1e-4)
+    ua_per_c = h["ua_btu_per_h_per_f"] * 1.8
+    stored = ua_per_c * h["time_constant_h"] * (r["tin"] - prev)
+    assert np.allclose(stored, r["heat"] + h["internal_gain_btu_per_h"] - ua_per_c * (prev - t), atol=1)
     assert c2f(r["tin"]).min() >= cfg["comfort"]["asleep"][0] - 1e-6
     assert r["cost"] <= hold(t, np.zeros(24), HOURS, cfg)["cost"]
 
@@ -84,6 +85,6 @@ def test_tighter_house_wastes_more_stove_heat():
     from heating.sensitivity import evaluate
     days = [(np.full(24, -8.0), np.zeros(24), HOURS)]
     leaky, tight = load_config(), load_config()
-    tight["house"].update(ua_kw_per_c=0.08, time_constant_h=100.0)
+    tight["house"].update(ua_btu_per_h_per_f=150, time_constant_h=100.0)
     a, b = evaluate(leaky, days), evaluate(tight, days)
     assert b["used"] < a["used"] and b["every_night"] < a["every_night"]

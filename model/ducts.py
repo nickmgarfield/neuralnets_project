@@ -7,8 +7,8 @@ docs/ducts-and-propane.md.
 Typical usage example:
 
   ducts = DuctSystem.from_house(floor_area_m2=150.0, location=DuctLocation.BASEMENT)
-  result = ducts.run(heat_kw=15.0, airflow_m3_per_h=1500.0, outdoor_temp_c=-5.0)
-  furnace_heat_needed_kw = house_load_kw / result.distribution_efficiency
+  result = ducts.run(heat_btu_per_h=50_000, airflow_m3_per_h=1500.0, outdoor_temp_c=-5.0)
+  furnace_heat_needed_btu_per_h = house_load_btu_per_h / result.distribution_efficiency
 
 Numeric arguments may be scalars or arrays, and are broadcast together.
 """
@@ -19,11 +19,13 @@ from typing import NamedTuple
 
 import numpy as np
 
-# Heat capacity of air at 1.2 kg/m3, in kW per K for each m3/h of airflow.
-AIR_CAPACITY_KW_PER_K_PER_M3_PER_H = 1.2 * 1.006 / 3600
+from model.units import BTU_PER_KWH
 
-# Resistance of 1 ft2 F h/Btu in m2 K/W.
-M2_K_PER_W_PER_R = 0.17611
+# Heat capacity of air at 1.2 kg/m3, in Btu/h per K for each m3/h of airflow.
+AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H = 1.2 * 1.006 / 3600 * BTU_PER_KWH
+
+# Insulation values are in ft2 F h/Btu. This is the number of ft2 F in 1 m2 K.
+_FT2_F_PER_M2_K = 10.7639 * 1.8
 
 # Resistance of a bare metal duct, and the fraction of the printed insulation value that a whole duct system achieves.
 # Fitted by validate_ducts.fit_duct_resistance. The second is low partly because some ducts stay bare when others are
@@ -139,11 +141,11 @@ class DuctSystem:
             location=location,
         )
 
-    def run(self, heat_kw, airflow_m3_per_h, outdoor_temp_c, room_temp_c=20.0) -> DuctOperatingPoint:
+    def run(self, heat_btu_per_h, airflow_m3_per_h, outdoor_temp_c, room_temp_c=20.0) -> DuctOperatingPoint:
         """Computes the losses while the fan runs steadily.
 
         Args:
-            heat_kw: Heat that the furnace or heat pump adds to the air.
+            heat_btu_per_h: Heat that the furnace or heat pump adds to the air.
             airflow_m3_per_h: Airflow at the fan.
             outdoor_temp_c: Outdoor temperature. For a basement, the ground makes the effective value milder.
             room_temp_c: Air temperature in the heated space.
@@ -151,22 +153,25 @@ class DuctSystem:
         Raises:
             ValueError: The heat or airflow is not positive.
         """
-        heat_kw, airflow_m3_per_h, outdoor_temp_c, room_temp_c = np.broadcast_arrays(
-            *(np.asarray(value, dtype=float) for value in (heat_kw, airflow_m3_per_h, outdoor_temp_c, room_temp_c))
+        heat_btu_per_h, airflow_m3_per_h, outdoor_temp_c, room_temp_c = np.broadcast_arrays(
+            *(
+                np.asarray(value, dtype=float)
+                for value in (heat_btu_per_h, airflow_m3_per_h, outdoor_temp_c, room_temp_c)
+            )
         )
-        if np.any(heat_kw <= 0) or np.any(airflow_m3_per_h <= 0):
-            raise ValueError("heat_kw and airflow_m3_per_h must be positive.")
+        if np.any(heat_btu_per_h <= 0) or np.any(airflow_m3_per_h <= 0):
+            raise ValueError("heat_btu_per_h and airflow_m3_per_h must be positive.")
         recovered = self.location.value if self.recovered_fraction is None else self.recovered_fraction
-        capacity_kw_per_k = AIR_CAPACITY_KW_PER_K_PER_M3_PER_H * airflow_m3_per_h
-        temp_rise_k = heat_kw / capacity_kw_per_k
+        capacity_btu_per_h_per_k = AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H * airflow_m3_per_h
+        temp_rise_k = heat_btu_per_h / capacity_btu_per_h_per_k
 
         # The space around the ducts settles between room and outdoor temperature. The same two thermal resistances set
         # its temperature and the fraction of the losses recovered.
         duct_space_temp_c = room_temp_c - (1 - recovered) * (room_temp_c - outdoor_temp_c)
         resistance_r = self.bare_duct_r + self.insulation_effectiveness * self.insulation_r
-        conductance_kw_per_m2_k = 1e-3 / (M2_K_PER_W_PER_R * resistance_r)
-        supply_kept = np.exp(-conductance_kw_per_m2_k * self.supply_area_m2 / capacity_kw_per_k)
-        return_kept = np.exp(-conductance_kw_per_m2_k * self.return_area_m2 / capacity_kw_per_k)
+        conductance_btu_per_h_per_m2_k = _FT2_F_PER_M2_K / resistance_r
+        supply_kept = np.exp(-conductance_btu_per_h_per_m2_k * self.supply_area_m2 / capacity_btu_per_h_per_k)
+        return_kept = np.exp(-conductance_btu_per_h_per_m2_k * self.return_area_m2 / capacity_btu_per_h_per_k)
 
         furnace_inlet_temp_c = duct_space_temp_c + (1 - self.return_leakage) * return_kept * (
             room_temp_c - duct_space_temp_c

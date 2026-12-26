@@ -84,14 +84,14 @@ In the eight manufactured homes, 71% of the furnace's heat came out of the regis
 
 Basements return more. A simulation of a Minneapolis house with bare basement ducts found that 54% of the heat came out of the registers and 83% benefited the house [3]. Table 1 gives the model's results by location.
 
-*Table 1. Heat that benefits a 1,600 ft² (150 m²) house, as a percentage of the furnace's output, at 25 °F (−4 °C). Uninsulated attic ducts are not shown, because no test covers them.*
+*Table 1. Heat that benefits a 1,600 ft² (150 m²) house, as a percentage of the output of a 60,000 Btu/h furnace, at 25 °F (−4 °C). Uninsulated attic ducts are not shown, because no test covers them.*
 
 | Location of ducts | Bare, unsealed | Sealed | Sealed, R-8 insulation |
 |---|---|---|---|
 | Heated space | 100% | 100% | 100% |
 | Unheated basement | 79% | 82% | 89% |
-| Crawlspace | 65% | 69% | 82% |
-| Vented attic | not shown | not shown | 69% |
+| Crawlspace | 64% | 69% | 81% |
+| Vented attic | not shown | not shown | 68% |
 
 The basement values may be optimistic. Estimates for eight New York homes by two test methods of the draft standard ranged from 53 to 82% and averaged 69% [6]. Some of those homes had ducts in attics or in the heated space.
 
@@ -125,18 +125,18 @@ Warm water is the usual condition in practice. A study of 11 larger buildings in
 
 ### Useful heat from a gallon
 
-A gallon of propane contains 26.8 kWh (91,452 Btu). Table 2 shows how much of it reaches the house.
+A gallon of propane contains 91,452 Btu. Table 2 shows how much of it reaches the house.
 
-*Table 2. Useful heat from propane for a 5 kW load at 25 °F (−4 °C), including the installation penalty for furnaces.*
+*Table 2. Useful heat from propane for a load of 17,000 Btu/h at 25 °F (−4 °C), including the installation penalty for furnaces.*
 
 | Equipment | Efficiency | Useful heat per gallon |
 |---|---|---|
-| Room heater or furnace without duct losses, 95% label | 94% | 25.1 kWh |
-| Furnace, 95% label, sealed R-8 basement ducts | 84% | 22.4 kWh |
-| Furnace, 95% label, bare basement ducts | 74% | 19.9 kWh |
-| Furnace, 80% label, bare basement ducts | 62% | 16.6 kWh |
-| Condensing boiler, water returning at 110 °F (43 °C) | 93% | 25.0 kWh |
-| Condensing boiler, water returning at 150 °F (66 °C) | 88% | 23.5 kWh |
+| Room heater or furnace without duct losses, 95% label | 94% | 85,700 Btu |
+| Furnace, 95% label, sealed R-8 basement ducts | 84% | 76,400 Btu |
+| Furnace, 95% label, bare basement ducts | 74% | 67,700 Btu |
+| Furnace, 80% label, bare basement ducts | 62% | 56,500 Btu |
+| Condensing boiler, water returning at 110 °F (43 °C) | 93% | 85,100 Btu |
+| Condensing boiler, water returning at 150 °F (66 °C) | 88% | 80,300 Btu |
 
 The furnace efficiencies count the fan's heat but not its electricity, which adds about 130 to 170 W on average.
 

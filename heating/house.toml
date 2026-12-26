@@ -1,4 +1,4 @@
-# Everything the planner assumes about the house. Temperatures in F, prices in $.
+# Everything the planner assumes about the house. Temperatures in F, heat in Btu, electricity in kWh, prices in $.
 # MEASURED = from your meter data. ASSUMED = generic number, please correct.
 
 [prices]
@@ -26,13 +26,13 @@ free_kwh = 50
 [house]
 latitude_sun  = 44.5   # generic central Maine, used only for sun angle
 longitude_sun = -69.0
-ua_kw_per_c   = 0.20   # MEASURED slope x ASSUMED COP: see `python -m heating.backtest`
+ua_btu_per_h_per_f = 380  # MEASURED slope x ASSUMED COP: see `python -m heating.backtest`
 time_constant_h = 40.0 # ASSUMED hours; how slowly the house cools. Coast test measures it.
-internal_gain_kw = 0.5 # ASSUMED people + appliances
-solar_gain_kw = 3.0    # ASSUMED heat through windows in full overhead-equivalent sun
+internal_gain_btu_per_h = 1700  # ASSUMED people + appliances
+solar_gain_btu_per_h = 10000    # ASSUMED heat through windows in full overhead-equivalent sun
 
 [heat_pumps]           # all three together
-max_heat_kw = 10.0     # ASSUMED total output
+max_heat_btu_per_h = 34000     # ASSUMED total output
 cop_temp_f = [-10, 5, 17, 30, 47]          # ASSUMED curve, below catalog ratings
 cop        = [1.4, 1.8, 2.3, 2.8, 3.4]
 low_load_factor  = 1.10  # inverter units do better below half output...

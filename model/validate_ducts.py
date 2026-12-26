@@ -74,7 +74,7 @@ def predict_benchmarks(benchmarks: pd.DataFrame, **resistances) -> np.ndarray:
     return np.array(
         [
             _create_ducts(row, row.insulation_r, DuctLocation.BASEMENT, **resistances)
-            .run(row.heat_kw, row.airflow_m3_per_h, row.outdoor_temp_c)
+            .run(row.heat_btu_per_h, row.airflow_m3_per_h, row.outdoor_temp_c)
             .delivery_efficiency
             for row in benchmarks.itertuples()
         ]
@@ -85,10 +85,10 @@ def _run_duct_test(row, **resistances) -> ducts.DuctOperatingPoint:
     """Predicts one test in a California home from its leakage, airflow and floor area."""
     insulation_r = _ORIGINAL_INSULATION_R + (_ADDED_INSULATION_R if row.stage == "after" else 0.0)
     rise_k = _FURNACE_RISE_K if row.equipment.endswith("furnace") else _HEAT_PUMP_RISE_K
-    heat_kw = rise_k * ducts.AIR_CAPACITY_KW_PER_K_PER_M3_PER_H * row.airflow_m3_per_h
+    heat_btu_per_h = rise_k * ducts.AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H * row.airflow_m3_per_h
     # Cooling losses mirror heating losses, so cooling is computed as heating.
     return _create_ducts(row, insulation_r, DuctLocation.ATTIC, **resistances).run(
-        heat_kw, row.airflow_m3_per_h, outdoor_temp_c=20.0 - _ROOM_LESS_OUTDOOR_K
+        heat_btu_per_h, row.airflow_m3_per_h, outdoor_temp_c=20.0 - _ROOM_LESS_OUTDOOR_K
     )
 
 
@@ -151,7 +151,7 @@ def predict_cold_homes(homes: pd.DataFrame, supply_share: float = 0.5, pressure_
             location=DuctLocation.CRAWLSPACE,
         )
         point = system.run(
-            home["heat_kw"],
+            home["heat_btu_per_h"],
             fan_flow_cfm[group] * m3_per_h_per_cfm,
             calibrate.fahrenheit_to_celsius(home["outdoor_temp_f"]),
             calibrate.fahrenheit_to_celsius(home["room_temp_f"]),
@@ -193,7 +193,7 @@ def load_condensing_tests() -> pd.DataFrame:
     """Loads the tests of a condensing gas boiler with its burner on, at any firing rate and temperature."""
     tests = load_boiler_tests(representative_only=False)
     tests = tests[(tests["unit"] == "11") & (tests["mode"] == "steady")].copy()
-    tests["efficiency"] = tests["heat_kw"] / tests["fuel_kw"]
+    tests["efficiency"] = tests["heat_btu_per_h"] / tests["fuel_btu_per_h"]
     tests["water_temp_c"] = calibrate.fahrenheit_to_celsius(tests["boiler_temp_f"])
     return tests
 
@@ -202,7 +202,7 @@ def fit_condensing_boiler(tests: pd.DataFrame) -> CondensingBoiler:
     """Fits the flue temperature and jacket loss of a condensing boiler to steady tests."""
 
     def create_boiler(parameters):
-        return CondensingBoiler(25.0, fuel=NATURAL_GAS, approach_k=parameters[0], jacket_loss=parameters[1])
+        return CondensingBoiler(85_000, fuel=NATURAL_GAS, approach_k=parameters[0], jacket_loss=parameters[1])
 
     solution = optimize.least_squares(
         lambda parameters: (
@@ -231,14 +231,14 @@ def compute_propane_advantage(flue_temp_f=(300.0, 350.0, 400.0), oxygen_fraction
 
 def summarize_duct_types(floor_area_m2: float = 150.0, outdoor_temp_c: float = -4.0) -> pd.DataFrame:
     """Tabulates distribution efficiency by location and treatment, for a furnace of typical size."""
-    furnace = PropaneFurnace(nominal_heat_kw=18.0, rated_efficiency=0.95)
+    furnace = PropaneFurnace(nominal_heat_btu_per_h=60_000, rated_efficiency=0.95)
     treatments = {"bare": (False, 0.0), "r4": (False, 4.0), "sealed": (True, 0.0), "sealed_r8": (True, 8.0)}
     return pd.DataFrame(
         {
             name: {
                 location.name: float(
                     DuctSystem.from_house(floor_area_m2, location, is_sealed, insulation_r)
-                    .run(furnace.nominal_heat_kw, furnace.airflow_m3_per_h, outdoor_temp_c)
+                    .run(furnace.nominal_heat_btu_per_h, furnace.airflow_m3_per_h, outdoor_temp_c)
                     .distribution_efficiency
                 )
                 for location in DuctLocation
@@ -251,7 +251,7 @@ def summarize_duct_types(floor_area_m2: float = 150.0, outdoor_temp_c: float = -
 def compute_low_airflow_losses(ducts_system: DuctSystem, flow_fractions, outdoor_temp_c: float = -4.0) -> np.ndarray:
     """Computes distribution efficiency for a heat pump that lowers its heat and airflow together."""
     flow_fractions = np.asarray(flow_fractions, dtype=float)
-    return ducts_system.run(10.0 * flow_fractions, 1700.0 * flow_fractions, outdoor_temp_c).distribution_efficiency
+    return ducts_system.run(34_000 * flow_fractions, 1700.0 * flow_fractions, outdoor_temp_c).distribution_efficiency
 
 
 def main() -> None:
@@ -305,14 +305,14 @@ def main() -> None:
         system = DuctSystem.from_house(150.0, DuctLocation.BASEMENT, is_sealed, insulation_r)
         print("At 100, 70 and 40% airflow:", compute_low_airflow_losses(system, [1.0, 0.7, 0.4]).round(2))
 
-    print("\nFuel in and heat out, 5 kW load at 25 F")
+    print("\nFuel in and heat out, 17,000 Btu/h load at 25 F")
     for efficiency in (0.80, 0.95):
-        furnace = PropaneFurnace(18.0, efficiency)
+        furnace = PropaneFurnace(60_000, efficiency)
         for label, system in (("no ducts", None), ("bare basement ducts", DuctSystem.from_house(150.0))):
-            point = furnace.run_at_load(5.0, -4.0, system)
+            point = furnace.run_at_load(17_000, -4.0, system)
             print(f"{efficiency:.0%} {label}: {float(point.efficiency):.3f}, fan {float(point.power_kw) * 1000:.0f} W")
     for water_temp_f in (110.0, 130.0, 150.0):
-        point = CondensingBoiler(25.0).run_at_load(5.0, calibrate.fahrenheit_to_celsius(water_temp_f))
+        point = CondensingBoiler(85_000).run_at_load(17_000, calibrate.fahrenheit_to_celsius(water_temp_f))
         print(f"Boiler, water returning at {water_temp_f:.0f} F: {float(point.efficiency):.3f}")
 
 

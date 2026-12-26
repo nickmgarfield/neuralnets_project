@@ -22,7 +22,7 @@ We therefore asked how efficiency depends on burn rate, moisture and type of sto
 
 ### Model
 
-The model follows the energy in the wood, using its higher heating value of 8,540 Btu/lb (19.8 MJ/kg) of dry wood. Efficiency, $\eta$, is what remains after three losses:
+The model follows the energy in the wood, using its higher heating value of 8,510 Btu/lb of dry wood. Efficiency, $\eta$, is what remains after three losses:
 
 ```math
 \eta = 1 - L_{chem} - L_{latent} - L_{flue}
@@ -41,10 +41,10 @@ L_{flue} = (1 - L_{chem} - L_{latent})\, e^{-UA/C}
 where $UA$ is the heat transferred per degree and $C$ is the heat capacity flow of the flue gas. The flow of gas rises linearly with burn rate, with constants fitted for each type of stove. The value of $UA$ depends only on that flow, and one curve serves every stove:
 
 ```math
-UA = 6.23\,\dot{m}^{0.476}
+UA = 11.8\,\dot{m}^{0.476}
 ```
 
-with $UA$ in W/K and the flow of dry flue gas, $\dot{m}$, in g/s.
+with $UA$ in Btu/h per °F and the flow of dry flue gas, $\dot{m}$, in g/s.
 
 The inputs are thus the type of stove, the burn rate and the moisture. For a stove with a certification report, the airflow and chemical loss come from the report instead, and only the heat transfer curve is carried over from the other stoves. Burn rates are in kilograms of dry wood per hour. One kilogram per hour corresponds to 2.8 lb/h of wood with 20% moisture.
 
@@ -126,7 +126,7 @@ Heat leaves a stove through its surface, so surface temperature might reveal the
 
 The 2019 stove contradicts it. The same calculation gives an area of 24 to 26 ft² (2.2 to 2.4 m²) in the two slow runs and 59 ft² (5.5 m²) in the fast one. The extra heat must have left by paths that the surface thermometers do not see. Likely ones are the blower, the glass door and the hot flue pipe, but the report does not separate them.
 
-A thermometer on top of the stove, where owners usually place it, is less informative still. The top of the 2019 stove was between 300 and 500 °F for 59% of the readings in a fire that delivered 14.5 kW, and for 65% in one that delivered 3.8 kW (Figure 3). A fresh load also cools the top, which took about half an hour to begin warming again in the fast fire. The temperature therefore shows where the fire is in its cycle more than how much heat it gives.
+A thermometer on top of the stove, where owners usually place it, is less informative still. The top of the 2019 stove was between 300 and 500 °F for 59% of the readings in a fire that delivered 49,400 Btu/h, and for 65% in one that delivered 12,900 Btu/h (Figure 3). A fresh load also cools the top, which took about half an hour to begin warming again in the fast fire. The temperature therefore shows where the fire is in its cycle more than how much heat it gives.
 
 ![Slow and fast fires overlap in griddle temperature](figures/stove_griddle.png)
 
@@ -140,13 +140,13 @@ In the monitored homes, four older stoves averaged 54.7% and five certified stov
 
 For the 2019 stove, the certified efficiencies multiplied by the factor of 0.91 give 67 to 72% at home, with the lower value for a fast fire. The factor rests on only five stoves, so the range is indicative.
 
-The chimney adds two losses that efficiency tests leave out. After the fire dies, the warm chimney keeps drawing heated air from the room, and it draws a smaller flow even when cold. Measurements on three modern stoves in Germany put the first loss at 2.8 to 5.6 kWh per fire with the air inlet left open and 1.1 to 3.7 kWh with it closed [6]. The second was up to 27 to 49 kWh per month with the inlet open and 12 to 19 kWh with it closed. For a stove lit for six hours every evening with three pieces of 2 to 4 lb each hour and a half, which delivers 35 to 65 kWh, the midpoints amount to 8 to 16% of the heat with the inlet open and 4 to 8% with it closed. Closing the inlet is free, but it must wait until the coals are out.
+The chimney adds two losses that efficiency tests leave out. After the fire dies, the warm chimney keeps drawing heated air from the room, and it draws a smaller flow even when cold. Measurements on three modern stoves in Germany put the first loss at 9,600 to 19,100 Btu per fire with the air inlet left open and 3,800 to 12,600 Btu with it closed [6]. The second was up to 92,000 to 167,000 Btu per month with the inlet open and 41,000 to 65,000 Btu with it closed. For a stove lit for six hours every evening with three pieces of 2 to 4 lb each hour and a half, which delivers 120,000 to 220,000 Btu, the midpoints amount to 8 to 16% of the heat with the inlet open and 4 to 8% with it closed. Closing the inlet is free, but it must wait until the coals are out.
 
 By contrast, the air that the fire itself consumes is a small matter. Outdoor air must replace it, and warming that air by 50 °F (28 °C) takes 2% of the energy in the wood for a noncatalytic stove. For the open fireplace stove, it takes 6%.
 
 ### Cost of heat
 
-A cord of mixed hardwood is commonly taken to hold 22 million Btu, or 6,450 kWh. At $300 a cord, heat from the evening fires described above costs 7 to 8 cents per kWh, including the chimney losses. At an electricity price of 24 cents per kWh, a heat pump matches that cost when its coefficient of performance is between 3.1 and 3.4. The [measured performance of installed heat pumps](installed-heat-pumps.md) spans that range, so neither system is always cheaper. The calculation gives no value to the labor of handling wood.
+A cord of mixed hardwood is commonly taken to hold 22 million Btu. At $300 a cord, heat from the evening fires described above costs $21 to $23 per million Btu, including the chimney losses. Electricity at 24 cents per kWh costs $70 per million Btu, so a heat pump matches that cost when its coefficient of performance is between 3.1 and 3.4. The [measured performance of installed heat pumps](installed-heat-pumps.md) spans that range, so neither system is always cheaper. The calculation gives no value to the labor of handling wood.
 
 ### Limits of the model
 

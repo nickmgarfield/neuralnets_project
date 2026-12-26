@@ -103,7 +103,7 @@ def evaluate_unit(unit: str) -> pd.DataFrame:
 
 def _select_rating_tests(tests: pd.DataFrame) -> pd.DataFrame:
     """Selects the tests a data sheet would give, without compressor speeds."""
-    max_heat_47f = tests[tests["test"].isin(_MAX_HEAT_47F_TESTS)].nlargest(1, "heat_kw")
+    max_heat_47f = tests[tests["test"].isin(_MAX_HEAT_47F_TESTS)].nlargest(1, "heat_btu_per_h")
     min_heat_47f = tests[tests["test"] == _MIN_HEAT_47F_TEST].head(1)
     max_heat_17f = tests[tests["test"] == _MAX_HEAT_17F_TEST].head(1)
     return pd.concat([max_heat_17f, min_heat_47f, max_heat_47f]).assign(speed_hz=np.nan)
@@ -118,7 +118,7 @@ def _compute_machine_learning_errors(training_tests: pd.DataFrame, new_tests: pd
             [
                 tests["outdoor_temp_c"] / 15,
                 tests["indoor_temp_c"] / 5,
-                2 * np.log(tests["heat_kw"] / tests["nominal_heat_kw"]),
+                2 * np.log(tests["heat_btu_per_h"] / tests["nominal_heat_btu_per_h"]),
                 2.5 * np.log(tests["airflow_fraction"]),
             ]
         )
@@ -152,23 +152,26 @@ def evaluate_cold_max_heat(unit: str) -> pd.DataFrame:
         return pd.DataFrame()
 
     is_known = tests["test"].isin([*_MAX_HEAT_47F_TESTS, _MAX_HEAT_5F_TEST])
-    max_heat_by_temp = tests[is_known].groupby("outdoor_temp_c")["heat_kw"].max().sort_index()
+    max_heat_by_temp = tests[is_known].groupby("outdoor_temp_c")["heat_btu_per_h"].max().sort_index()
     known_temps_c = max_heat_by_temp.index.to_numpy()
-    known_heats_kw = max_heat_by_temp.to_numpy()
+    known_heats_btu_per_h = max_heat_by_temp.to_numpy()
 
     constants, _, _ = calibrate.calibrate_population(all_tests[~is_this_unit])
     heat_pump = dataclasses.replace(
         calibrate.create_heat_pump(tests, constants), has_frost_losses=False, shutoff_temp_c=-40.0
-    ).calibrate_max_heat(known_temps_c, known_heats_kw, indoor_temp_c=21.1)
+    ).calibrate_max_heat(known_temps_c, known_heats_btu_per_h, indoor_temp_c=21.1)
 
     rows = []
     for test in tests[tests["test"].isin(_COLDER_MAX_HEAT_TESTS)].itertuples():
-        predictions_kw = {
+        predictions_btu_per_h = {
             "model": float(heat_pump.compute_max_heat(test.outdoor_temp_c, test.indoor_temp_c)),
-            "constant": known_heats_kw[0],
-            "straight_line": extrapolate_line(test.outdoor_temp_c, known_temps_c, known_heats_kw),
+            "constant": known_heats_btu_per_h[0],
+            "straight_line": extrapolate_line(test.outdoor_temp_c, known_temps_c, known_heats_btu_per_h),
         }
-        errors = {method: np.log(heat_kw / test.heat_kw) for method, heat_kw in predictions_kw.items()}
+        errors = {
+            method: np.log(heat_btu_per_h / test.heat_btu_per_h)
+            for method, heat_btu_per_h in predictions_btu_per_h.items()
+        }
         rows.append({"unit": unit, "test": test.test, **errors})
     return pd.DataFrame(rows)
 
@@ -193,8 +196,8 @@ def compute_marsik_errors() -> np.ndarray:
         Logarithm of predicted over measured COP.
     """
     measurements = _load_marsik_measurements()
-    # A nominal heat of 1 kW makes heat output equal to the load fraction.
-    predicted_cop = HeatPump(nominal_heat_kw=1.0).compute_steady_cop(
+    # A nominal heat of 1 makes heat output equal to the load fraction.
+    predicted_cop = HeatPump(nominal_heat_btu_per_h=1.0).compute_steady_cop(
         measurements["load_fraction"].to_numpy(), measurements["outdoor_temp_c"].to_numpy()
     )
     return np.log(predicted_cop / measurements["cop"].to_numpy())
@@ -224,7 +227,7 @@ def compute_repeatability(tests: pd.DataFrame) -> dict[str, float]:
             if (
                 abs(first.outdoor_temp_f - second.outdoor_temp_f) <= 1.1
                 and abs(first.indoor_temp_f - second.indoor_temp_f) <= 1.6
-                and abs(np.log(first.heat_kw / second.heat_kw)) < 0.05
+                and abs(np.log(first.heat_btu_per_h / second.heat_btu_per_h)) < 0.05
                 and abs(np.log(first.airflow_fraction / second.airflow_fraction)) < 0.1
             ):
                 log_cop_differences.append(np.log(first.cop / second.cop))

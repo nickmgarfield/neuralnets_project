@@ -1,20 +1,21 @@
 """Heating performance of a variable-speed air-source heat pump.
 
-Predicts heat output, electricity use and COP (heat divided by electricity) from
+Predicts heat output, electricity use and COP (heat divided by electricity in
+the same unit) from
 outdoor temperature and either heating load or compressor speed. The method, its
 accuracy and its limits are described in docs/heat-pump-model.md.
 
 Typical usage example:
 
-  heat_pump = HeatPump(nominal_heat_kw=6.0)
+  heat_pump = HeatPump(nominal_heat_btu_per_h=20_000)
   heat_pump = heat_pump.calibrate_to_tests(
-      outdoor_temp_c=[8.3, -8.3, 8.3], heat_kw=[6.0, 4.8, 1.5], cop=[3.4, 2.5, 4.6]
+      outdoor_temp_c=[8.3, -8.3, 8.3], heat_btu_per_h=[20_000, 16_000, 5_000], cop=[3.4, 2.5, 4.6]
   )
   heat_pump = heat_pump.calibrate_max_heat(
-      outdoor_temp_c=[8.3, -8.3, -15.0], max_heat_kw=[6.0, 4.8, 4.1]
+      outdoor_temp_c=[8.3, -8.3, -15.0], max_heat_btu_per_h=[20_000, 16_000, 14_000]
   )
   heat_pump.compute_max_heat(outdoor_temp_c=-20.0)
-  heat_pump.run_at_load(load_kw=3.0, outdoor_temp_c=-12.0)
+  heat_pump.run_at_load(load_btu_per_h=10_000, outdoor_temp_c=-12.0)
   heat_pump.run_at_speed(speed=0.5, outdoor_temp_c=-12.0)
 
 Numeric arguments may be scalars or arrays, and are broadcast together.
@@ -27,6 +28,7 @@ import numpy as np
 from scipy import optimize
 
 from model import cycle
+from model.units import BTU_PER_KWH
 
 NOMINAL_OUTDOOR_TEMP_C = 8.3
 DEFAULT_INDOOR_TEMP_C = 21.0
@@ -44,10 +46,10 @@ GENERIC_CONSTANTS = cycle.UnitConstants(
 # what lets a unit be calibrated from only a few tests.
 GENERIC_LOG_SPREAD = np.array([0.12, 0.59, 0.19, 0.55, 0.63, 0.91])
 
-# Median full airflow of the same units.
-_TYPICAL_AIRFLOW_M3_PER_H_PER_KW = 165.0
-# Density times specific heat of standard air, in kW/K per m3/h.
-_AIR_CAPACITY_KW_PER_K_PER_M3_PER_H = 0.3353e-3
+# Median full airflow of the same units, equal to 342 cfm per 12,000 Btu/h.
+_TYPICAL_AIRFLOW_M3_PER_H_PER_BTU_PER_H = 0.048357
+# Density times specific heat of standard air, in Btu/h per K for each m3/h.
+_AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H = 1.1441
 
 # Automatic fan: airflow against heat output, both as fractions of the maximum.
 # Medians of the lab tests.
@@ -86,16 +88,16 @@ class OperatingPoint(NamedTuple):
     """Performance under given conditions.
 
     Attributes:
-        heat_kw: Heat delivered.
+        heat_btu_per_h: Heat delivered.
         power_kw: Electricity used.
-        cop: Heat delivered divided by electricity used. NaN when off.
-        unmet_load_kw: Load beyond what the heat pump can deliver.
+        cop: Heat delivered divided by electricity used, in the same unit. NaN when off.
+        unmet_load_btu_per_h: Load beyond what the heat pump can deliver.
     """
 
-    heat_kw: np.ndarray
+    heat_btu_per_h: np.ndarray
     power_kw: np.ndarray
     cop: np.ndarray
-    unmet_load_kw: np.ndarray
+    unmet_load_btu_per_h: np.ndarray
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,7 +105,7 @@ class HeatPump:
     """One outdoor unit and the indoor unit connected to it.
 
     Attributes:
-        nominal_heat_kw: Maximum heat output at 8.3 C (47 F). Data sheets call
+        nominal_heat_btu_per_h: Maximum heat output at 8.3 C (47 F). Data sheets call
             this the maximum capacity, as distinct from the rated capacity.
         min_heat_fraction: Lowest continuous heat output, as a fraction of
             nominal heat. The unit cycles on and off below this.
@@ -121,7 +123,7 @@ class HeatPump:
         has_frost_losses: Whether to include losses from frost and defrosting.
     """
 
-    nominal_heat_kw: float
+    nominal_heat_btu_per_h: float
     min_heat_fraction: float = 0.13
     constants: cycle.UnitConstants = GENERIC_CONSTANTS
     full_airflow_m3_per_h: float | None = None
@@ -132,8 +134,8 @@ class HeatPump:
     has_frost_losses: bool = True
 
     def __post_init__(self):
-        if self.nominal_heat_kw <= 0:
-            raise ValueError("nominal_heat_kw must be positive.")
+        if self.nominal_heat_btu_per_h <= 0:
+            raise ValueError("nominal_heat_btu_per_h must be positive.")
         if not 0 < self.min_heat_fraction <= 1:
             raise ValueError("min_heat_fraction must be above 0 and at most 1.")
         if self.full_airflow_m3_per_h is not None and self.full_airflow_m3_per_h <= 0:
@@ -146,12 +148,12 @@ class HeatPump:
             raise ValueError("top_speed_temps_c must be increasing.")
 
     def run_at_load(
-        self, load_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+        self, load_btu_per_h, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
     ) -> OperatingPoint:
         """Computes performance while meeting a heating load.
 
         Args:
-            load_kw: Heat wanted. Infinity runs the unit at maximum output.
+            load_btu_per_h: Heat wanted. Infinity runs the unit at maximum output.
             outdoor_temp_c: Outdoor air temperature.
             indoor_temp_c: Temperature of the air entering the indoor unit.
             airflow_fraction: Indoor airflow as a fraction of full airflow. None
@@ -164,29 +166,36 @@ class HeatPump:
         Raises:
             ValueError: A load is negative.
         """
-        load_kw, outdoor_temp_c, indoor_temp_c = _broadcast(load_kw, outdoor_temp_c, indoor_temp_c)
-        if np.any(load_kw < 0):
-            raise ValueError("load_kw must not be negative.")
+        load_btu_per_h, outdoor_temp_c, indoor_temp_c = _broadcast(load_btu_per_h, outdoor_temp_c, indoor_temp_c)
+        if np.any(load_btu_per_h < 0):
+            raise ValueError("load_btu_per_h must not be negative.")
 
-        max_heat_kw = self.compute_max_heat(outdoor_temp_c, indoor_temp_c)
-        heat_kw = np.minimum(load_kw, max_heat_kw)
-        is_on = heat_kw > 0
+        max_heat_btu_per_h = self.compute_max_heat(outdoor_temp_c, indoor_temp_c)
+        heat_btu_per_h = np.minimum(load_btu_per_h, max_heat_btu_per_h)
+        is_on = heat_btu_per_h > 0
 
         # Below its minimum output the unit runs at that minimum part of the
         # time.
-        min_heat_kw = self.min_heat_fraction * self.nominal_heat_kw
-        min_heat_kw = np.where(max_heat_kw > 0, np.minimum(min_heat_kw, max_heat_kw), min_heat_kw)
-        running_heat_kw = np.maximum(heat_kw, min_heat_kw)
-        running_time_fraction = np.minimum(heat_kw / min_heat_kw, 1.0)
+        min_heat_btu_per_h = self.min_heat_fraction * self.nominal_heat_btu_per_h
+        min_heat_btu_per_h = np.where(
+            max_heat_btu_per_h > 0, np.minimum(min_heat_btu_per_h, max_heat_btu_per_h), min_heat_btu_per_h
+        )
+        running_heat_btu_per_h = np.maximum(heat_btu_per_h, min_heat_btu_per_h)
+        running_time_fraction = np.minimum(heat_btu_per_h / min_heat_btu_per_h, 1.0)
 
-        cop = self.compute_steady_cop(running_heat_kw, outdoor_temp_c, indoor_temp_c, airflow_fraction)
+        cop = self.compute_steady_cop(running_heat_btu_per_h, outdoor_temp_c, indoor_temp_c, airflow_fraction)
         cop *= 1 - _CYCLING_LOSS * (1 - running_time_fraction)
         if self.has_frost_losses:
             cop *= np.interp(outdoor_temp_c, _FROST_TEMPS_C, _FROST_COP_FACTORS)
         cop = np.where(is_on, cop, np.nan)
 
-        power_kw = np.divide(heat_kw, cop, out=np.zeros_like(heat_kw), where=is_on)
-        return OperatingPoint(heat_kw=heat_kw, power_kw=power_kw, cop=cop, unmet_load_kw=load_kw - heat_kw)
+        power_kw = np.divide(heat_btu_per_h, cop * BTU_PER_KWH, out=np.zeros_like(heat_btu_per_h), where=is_on)
+        return OperatingPoint(
+            heat_btu_per_h=heat_btu_per_h,
+            power_kw=power_kw,
+            cop=cop,
+            unmet_load_btu_per_h=load_btu_per_h - heat_btu_per_h,
+        )
 
     def run_at_speed(
         self, speed, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
@@ -216,7 +225,7 @@ class HeatPump:
         for _ in range(_HEAT_BISECTION_STEPS):
             middle = (lower_heat_fraction + upper_heat_fraction) / 2
             speed_needed = self.compute_required_speed(
-                middle * self.nominal_heat_kw, outdoor_temp_c, indoor_temp_c, airflow_fraction
+                middle * self.nominal_heat_btu_per_h, outdoor_temp_c, indoor_temp_c, airflow_fraction
             )
             is_too_slow = speed_needed < speed
             lower_heat_fraction = np.where(is_too_slow, middle, lower_heat_fraction)
@@ -227,10 +236,10 @@ class HeatPump:
             heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction
         ).power_fraction
         return OperatingPoint(
-            heat_kw=heat_fraction * self.nominal_heat_kw,
-            power_kw=power_fraction * self.nominal_heat_kw,
+            heat_btu_per_h=heat_fraction * self.nominal_heat_btu_per_h,
+            power_kw=power_fraction * self.nominal_heat_btu_per_h / BTU_PER_KWH,
             cop=heat_fraction / power_fraction,
-            unmet_load_kw=np.zeros_like(heat_fraction),
+            unmet_load_btu_per_h=np.zeros_like(heat_fraction),
         )
 
     def compute_max_heat(self, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> np.ndarray:
@@ -241,18 +250,18 @@ class HeatPump:
             indoor_temp_c: Temperature of the air entering the indoor unit.
 
         Returns:
-            Maximum heat output in kW, including frost losses. Zero below the
+            Maximum heat output in Btu/h, including frost losses. Zero below the
             shutoff temperature.
         """
         outdoor_temp_c = np.asarray(outdoor_temp_c, dtype=float)
         top_speed = self.nominal_speed * np.interp(outdoor_temp_c, self.top_speed_temps_c, self.top_speed_fractions)
-        max_heat_kw = self.run_at_speed(top_speed, outdoor_temp_c, indoor_temp_c).heat_kw
+        max_heat_btu_per_h = self.run_at_speed(top_speed, outdoor_temp_c, indoor_temp_c).heat_btu_per_h
         if self.has_frost_losses:
-            max_heat_kw = max_heat_kw * np.interp(outdoor_temp_c, _FROST_TEMPS_C, _FROST_HEAT_FACTORS)
-        return np.where(outdoor_temp_c >= self.shutoff_temp_c, max_heat_kw, 0.0)
+            max_heat_btu_per_h = max_heat_btu_per_h * np.interp(outdoor_temp_c, _FROST_TEMPS_C, _FROST_HEAT_FACTORS)
+        return np.where(outdoor_temp_c >= self.shutoff_temp_c, max_heat_btu_per_h, 0.0)
 
     def compute_cop(
-        self, outdoor_temp_c, load_kw=np.inf, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+        self, outdoor_temp_c, load_btu_per_h=np.inf, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
     ) -> np.ndarray:
         """Computes COP at a load, or at maximum output if none is given.
 
@@ -261,10 +270,10 @@ class HeatPump:
         Returns:
             COP including frost and cycling losses. NaN when off.
         """
-        return self.run_at_load(load_kw, outdoor_temp_c, indoor_temp_c, airflow_fraction).cop
+        return self.run_at_load(load_btu_per_h, outdoor_temp_c, indoor_temp_c, airflow_fraction).cop
 
     def compute_steady_cop(
-        self, heat_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+        self, heat_btu_per_h, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
     ) -> np.ndarray:
         """Computes COP for continuous running with a clean coil.
 
@@ -272,7 +281,7 @@ class HeatPump:
         or cycling losses, and does not limit the heat output.
 
         Args:
-            heat_kw: Heat output.
+            heat_btu_per_h: Heat output.
             outdoor_temp_c: Outdoor air temperature.
             indoor_temp_c: Temperature of the air entering the indoor unit.
             airflow_fraction: Indoor airflow as a fraction of full airflow. None
@@ -281,14 +290,14 @@ class HeatPump:
         Returns:
             Steady COP.
         """
-        heat_fraction = np.asarray(heat_kw, dtype=float) / self.nominal_heat_kw
+        heat_fraction = np.asarray(heat_btu_per_h, dtype=float) / self.nominal_heat_btu_per_h
         return (
             heat_fraction
             / self._solve_cycle(heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction).power_fraction
         )
 
     def compute_required_speed(
-        self, heat_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
+        self, heat_btu_per_h, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C, airflow_fraction=None
     ) -> np.ndarray:
         """Computes the compressor speed needed for a steady heat output.
 
@@ -297,11 +306,11 @@ class HeatPump:
         Returns:
             Compressor speed, in the same unit as nominal_speed.
         """
-        heat_fraction = np.asarray(heat_kw, dtype=float) / self.nominal_heat_kw
+        heat_fraction = np.asarray(heat_btu_per_h, dtype=float) / self.nominal_heat_btu_per_h
         displacement = self._solve_cycle(heat_fraction, outdoor_temp_c, indoor_temp_c, airflow_fraction).displacement
         return displacement / self._compute_nominal_displacement() * self.nominal_speed
 
-    def calibrate_max_heat(self, outdoor_temp_c, max_heat_kw, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> "HeatPump":
+    def calibrate_max_heat(self, outdoor_temp_c, max_heat_btu_per_h, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> "HeatPump":
         """Sets the top compressor speed from maximum heat outputs.
 
         Each output is converted to the compressor speed it implies. Speed is
@@ -311,17 +320,17 @@ class HeatPump:
 
         Args:
             outdoor_temp_c: Outdoor air temperatures, in any order.
-            max_heat_kw: Maximum heat output at each temperature.
+            max_heat_btu_per_h: Maximum heat output at each temperature.
             indoor_temp_c: Temperature of the air entering the indoor unit.
 
         Returns:
             A copy of this heat pump with the new speed limits.
         """
         outdoor_temps_c = np.atleast_1d(np.asarray(outdoor_temp_c, dtype=float))
-        max_heats_kw = np.atleast_1d(np.asarray(max_heat_kw, dtype=float))
+        max_heats_btu_per_h = np.atleast_1d(np.asarray(max_heat_btu_per_h, dtype=float))
         order = np.argsort(outdoor_temps_c)
         outdoor_temps_c = outdoor_temps_c[order]
-        top_speeds = self.compute_required_speed(max_heats_kw[order], outdoor_temps_c, indoor_temp_c)
+        top_speeds = self.compute_required_speed(max_heats_btu_per_h[order], outdoor_temps_c, indoor_temp_c)
         return dataclasses.replace(
             self,
             top_speed_temps_c=tuple(outdoor_temps_c.tolist()),
@@ -331,7 +340,7 @@ class HeatPump:
     def calibrate_to_tests(
         self,
         outdoor_temp_c,
-        heat_kw,
+        heat_btu_per_h,
         cop,
         indoor_temp_c=DEFAULT_INDOOR_TEMP_C,
         airflow_fraction=None,
@@ -347,7 +356,7 @@ class HeatPump:
 
         Args:
             outdoor_temp_c: Outdoor air temperature in each test.
-            heat_kw: Heat output in each test.
+            heat_btu_per_h: Heat output in each test.
             cop: Measured COP in each test.
             indoor_temp_c: Temperature of the air entering the indoor unit.
             airflow_fraction: Indoor airflow as a fraction of full airflow. None
@@ -365,14 +374,14 @@ class HeatPump:
         Raises:
             ValueError: A heat output or COP is not positive.
         """
-        outdoor_temp_c, heat_kw, cop, indoor_temp_c = _broadcast(
-            np.atleast_1d(outdoor_temp_c), heat_kw, cop, indoor_temp_c
+        outdoor_temp_c, heat_btu_per_h, cop, indoor_temp_c = _broadcast(
+            np.atleast_1d(outdoor_temp_c), heat_btu_per_h, cop, indoor_temp_c
         )
-        if np.any(heat_kw <= 0) or np.any(cop <= 0):
-            raise ValueError("heat_kw and cop must be positive.")
-        speed = np.broadcast_to(np.asarray(np.nan if speed is None else speed, dtype=float), heat_kw.shape)
+        if np.any(heat_btu_per_h <= 0) or np.any(cop <= 0):
+            raise ValueError("heat_btu_per_h and cop must be positive.")
+        speed = np.broadcast_to(np.asarray(np.nan if speed is None else speed, dtype=float), heat_btu_per_h.shape)
         has_speed = np.isfinite(speed)
-        heat_fraction = heat_kw / self.nominal_heat_kw
+        heat_fraction = heat_btu_per_h / self.nominal_heat_btu_per_h
         prior_log_constants = np.log(prior_constants)
         prior_log_spread = np.asarray(prior_log_spread)
 
@@ -415,16 +424,16 @@ class HeatPump:
             airflow_fraction = np.interp(heat_fraction, _AUTO_FAN_HEAT_FRACTIONS, _AUTO_FAN_AIRFLOW_FRACTIONS)
         airflow_fraction = np.asarray(airflow_fraction, dtype=float)
         if self.full_airflow_m3_per_h is None:
-            airflow_per_kw = _TYPICAL_AIRFLOW_M3_PER_H_PER_KW
+            airflow_per_btu_per_h = _TYPICAL_AIRFLOW_M3_PER_H_PER_BTU_PER_H
         else:
-            airflow_per_kw = self.full_airflow_m3_per_h / self.nominal_heat_kw
+            airflow_per_btu_per_h = self.full_airflow_m3_per_h / self.nominal_heat_btu_per_h
         return cycle.solve_cycle(
             self.constants,
             heat_fraction,
             np.asarray(outdoor_temp_c, dtype=float),
             indoor_temp_c,
             airflow_fraction,
-            air_capacity_rate=(_AIR_CAPACITY_KW_PER_K_PER_M3_PER_H * airflow_per_kw * airflow_fraction),
+            air_capacity_rate=(_AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H * airflow_per_btu_per_h * airflow_fraction),
         )
 
     def _compute_nominal_displacement(self) -> np.ndarray:

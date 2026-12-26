@@ -13,7 +13,6 @@ from scipy import optimize
 from model import calibrate, stove
 from model.stove import StoveType, WoodStove
 
-_KW_PER_BTU_PER_H = 0.29307107e-3
 _SURFACE_COLUMNS = ["top_f", "left_f", "right_f"]
 
 TYPE_BY_STOVE = {
@@ -48,12 +47,14 @@ def load_surface_tests() -> pd.DataFrame:
 
 
 def infer_conductance(tests: pd.DataFrame) -> np.ndarray:
-    """Infers the heat transfer from the fire to the room per degree, in W/K, from measured flue temperatures."""
-    capacity_kw_per_k = stove.compute_flue_capacity(tests["burn_rate_kg_h"], tests["flue_flow_g_s"], tests["moisture"])
-    fuel_kw = tests["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_KWH_PER_KG
-    sensible_loss = capacity_kw_per_k * tests["flue_rise_c"] / fuel_kw
+    """Infers the heat transfer from fire to room per degree, in Btu/h per K, from measured flue temperatures."""
+    capacity_btu_per_h_per_k = stove.compute_flue_capacity(
+        tests["burn_rate_kg_h"], tests["flue_flow_g_s"], tests["moisture"]
+    )
+    fuel_btu_per_h = tests["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_BTU_PER_KG
+    sensible_loss = capacity_btu_per_h_per_k * tests["flue_rise_c"] / fuel_btu_per_h
     sensible_heat = 1 - tests["chemical_loss"] - stove.compute_latent_loss(tests["moisture"])
-    return (-np.log(sensible_loss / sensible_heat) * capacity_kw_per_k * 1000).to_numpy()
+    return (-np.log(sensible_loss / sensible_heat) * capacity_btu_per_h_per_k).to_numpy()
 
 
 def fit_conductance(tests: pd.DataFrame) -> tuple[float, float, float]:
@@ -126,13 +127,13 @@ def evaluate_surface_tests(tests: pd.DataFrame) -> pd.DataFrame:
     results = tests.copy()
     noncatalytic = WoodStove.from_type(StoveType.NONCATALYTIC)
     points = [noncatalytic.run_at_burn_rate(row.burn_rate_kg_h, row.moisture, row.room_c) for row in tests.itertuples()]
-    results["heat_kw"] = [float(point.heat_kw) for point in points]
+    results["heat_btu_per_h"] = [float(point.heat_btu_per_h) for point in points]
     results["predicted_flue_c"] = [float(point.flue_temp_c) for point in points]
     faces_c = calibrate.fahrenheit_to_celsius(tests[_SURFACE_COLUMNS])
     results["surface_c"] = faces_c.mean(axis=1)
     fluxes = [stove.compute_surface_heat_flux(faces_c[face], tests["room_c"]) for face in _SURFACE_COLUMNS]
-    results["flux_kw_per_m2"] = np.mean(fluxes, axis=0)
-    results["area_m2"] = results["heat_kw"] / results["flux_kw_per_m2"]
+    results["flux_btu_per_h_per_m2"] = np.mean(fluxes, axis=0)
+    results["area_m2"] = results["heat_btu_per_h"] / results["flux_btu_per_h_per_m2"]
     return results
 
 
@@ -141,7 +142,6 @@ def load_certification_tests() -> pd.DataFrame:
     runs = pd.read_csv(calibrate.DATA_DIR / "stove_certification.csv", comment="#").set_index("run")
     runs["moisture"] = runs["moisture_wet_pct"] / 100
     runs["efficiency"] = runs["efficiency_pct"] / 100
-    runs["heat_kw"] = runs["heat_btuh"] * _KW_PER_BTU_PER_H
     return runs
 
 
@@ -182,8 +182,8 @@ def evaluate_certified_surface(runs: pd.DataFrame, temps: pd.DataFrame) -> pd.Da
     )
     results = groups[["griddle_f", "surface_f"]].mean()
     results["share_300_to_500_f"] = temps["griddle_f"].between(300, 500).groupby(temps["run"]).mean()
-    results["heat_kw"] = runs["heat_kw"]
-    results["area_m2"] = results["heat_kw"] / pd.Series(fluxes, index=temps.index).groupby(temps["run"]).mean()
+    results["heat_btu_per_h"] = runs["heat_btu_per_h"]
+    results["area_m2"] = results["heat_btu_per_h"] / pd.Series(fluxes, index=temps.index).groupby(temps["run"]).mean()
     return results
 
 
@@ -224,9 +224,9 @@ def main() -> None:
     tests = load_stove_tests()
     training = tests[tests["study"] == "arb"]
     coefficient, exponent, spread = fit_conductance(training)
-    print(f"Conductance {coefficient:.3f} * flow ** {exponent:.3f} W/K, spread {spread:.0%}")
+    print(f"Conductance {coefficient:.3f} * flow ** {exponent:.3f} Btu/h per K, spread {spread:.0%}")
     for stove_name, rows in tests.groupby("stove"):
-        predicted = 1000 * stove.compute_conductance(rows["flue_flow_g_s"])
+        predicted = stove.compute_conductance(rows["flue_flow_g_s"])
         ratio = np.exp(np.mean(np.log(infer_conductance(rows) / predicted)))
         print(f"  {stove_name:16s} measured / curve {ratio:.2f}")
 
@@ -251,7 +251,11 @@ def main() -> None:
     surface = evaluate_surface_tests(load_surface_tests())
     flue_errors = (surface["predicted_flue_c"] - surface["flue_c"]) * 1.8
     print(f"\nFlue temperature error, F: bias {flue_errors.mean():+.0f}, mean |error| {flue_errors.abs().mean():.0f}")
-    print(surface[["burn_rate_kg_h", "surface_c", "flue_c", "predicted_flue_c", "heat_kw", "area_m2"]].round(2))
+    print(
+        surface[["burn_rate_kg_h", "surface_c", "flue_c", "predicted_flue_c", "heat_btu_per_h", "area_m2"]]
+        .round(2)
+        .to_string()
+    )
     area_m2 = surface["area_m2"]
     print(f"Surface area: mean {area_m2.mean():.2f} m2, spread {area_m2.std() / area_m2.mean():.0%}")
     print("\nHomes")

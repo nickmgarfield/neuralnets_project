@@ -5,9 +5,9 @@ factors measured in homes. The method, its accuracy and its limits are described
 
 Typical usage example:
 
-  heat_pump = HeatPump(nominal_heat_kw=6.0)
+  heat_pump = HeatPump(nominal_heat_btu_per_h=20_000)
   typical = InstalledHeatPump.from_system_type(heat_pump, SystemType.DUCTLESS_SINGLE_ZONE)
-  typical.run_at_load(load_kw=3.0, outdoor_temp_c=-5.0)
+  typical.run_at_load(load_btu_per_h=10_000, outdoor_temp_c=-5.0)
 
   # The range that covers the middle half of installations.
   poor = InstalledHeatPump.from_system_type(heat_pump, SystemType.DUCTED, percentile=25)
@@ -91,11 +91,11 @@ class InstalledHeatPump:
             raise ValueError("percentile must be between 25 and 75.")
         return cls(heat_pump, float(np.interp(percentile, _PERCENTILES, FIELD_FACTORS[system_type])))
 
-    def run_at_load(self, load_kw, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> OperatingPoint:
+    def run_at_load(self, load_btu_per_h, outdoor_temp_c, indoor_temp_c=DEFAULT_INDOOR_TEMP_C) -> OperatingPoint:
         """Computes performance while meeting a heating load.
 
         Args:
-            load_kw: Heat wanted from the indoor units.
+            load_btu_per_h: Heat wanted from the indoor units.
             outdoor_temp_c: Outdoor air temperature.
             indoor_temp_c: Temperature of the air entering the indoor unit.
 
@@ -103,6 +103,6 @@ class InstalledHeatPump:
             Performance including fans, defrosting and standby. Resistance heat is not included. Maximum heat output is
             that of the laboratory model.
         """
-        laboratory = self.heat_pump.run_at_load(load_kw, outdoor_temp_c, indoor_temp_c)
+        laboratory = self.heat_pump.run_at_load(load_btu_per_h, outdoor_temp_c, indoor_temp_c)
         factor = self.field_factor * compute_temperature_factor(outdoor_temp_c)
         return laboratory._replace(power_kw=laboratory.power_kw / factor, cop=laboratory.cop * factor)

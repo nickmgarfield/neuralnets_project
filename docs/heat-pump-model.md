@@ -10,13 +10,13 @@ Calibrate the model with test data for the exact product. Expect an installed sy
 
 ## Introduction
 
-A heat pump heats a building by moving heat from the outdoor air to the indoor air. Its efficiency is the coefficient of performance (COP), the heat delivered divided by the electricity consumed. A COP of 3 means that 1 kWh of electricity delivers 3 kWh of heat.
+A heat pump heats a building by moving heat from the outdoor air to the indoor air. Its efficiency is the coefficient of performance (COP), the heat delivered divided by the electricity consumed, in the same unit. One kWh of electricity equals 3,412 Btu, so a COP of 3 means that it delivers 10,236 Btu of heat.
 
 COP is not a fixed property of the machine. It falls in cold weather because the compressor must raise the heat through a larger temperature difference. It also depends on load, the rate at which the building needs heat. Most modern units vary the speed of their compressor to match the load, and at low speed less heat crosses each heat exchanger. The refrigerant can then operate closer to the air temperatures, which reduces the compressor's work. For a typical unit at 47 °F (8 °C), our model gives a COP of 5.0 at a quarter of maximum output and 3.7 at full output (Figure 1).
 
 ![COP rises with outdoor temperature and falls with load](figures/map.png)
 
-*Figure 1. COP depends on load as well as temperature. The curves are model predictions for a typical unit that delivers at most 6 kW at 47 °F. The bend near freezing is the effect of frost on the outdoor coil.*
+*Figure 1. COP depends on load as well as temperature. The curves are model predictions for a typical unit that delivers at most 20,000 Btu/h at 47 °F. The bend near freezing is the effect of frost on the outdoor coil.*
 
 Maximum heat output also falls in cold weather, just as the building needs the most heat. An engineer who sizes a system, estimates its running cost or decides when to use backup heat therefore needs both COP and maximum output across the whole range of winter conditions. Data sheets rarely provide this. They usually list a few points at 47, 17 and 5 °F (8, −8 and −15 °C), and often omit the performance at part load.
 
@@ -105,13 +105,13 @@ The calibrated model meets the 5% target for heat output on average, and for COP
 | COP | Heat output | Three-point | 53 | 3.0% | 5.7% |
 | COP | Heat output | Uncalibrated | 218 | 8.4% | 11.2% |
 
-Predicted heat output follows the measurements from 1 to 16 kW, with an average bias below 1% (Figure 3).
+Predicted heat output follows the measurements from 3,300 to 54,800 Btu/h, with an average bias below 1% (Figure 3).
 
 ![Predicted heat output matches measured heat output](figures/heat.png)
 
-*Figure 3. Predicted heat output agrees with measurement from 1 to 16 kW. Each point is a test withheld from calibration. The dashed line marks perfect agreement.*
+*Figure 3. Predicted heat output agrees with measurement from 3,300 to 54,800 Btu/h. Each point is a test withheld from calibration. The dashed line marks perfect agreement.*
 
-The mean COP error exceeds the median because a few tests are predicted poorly. Eight of the 13 units have a mean error below 5% (Figure 4), while ten of the 218 tests account for 54% of the total squared error. Part of the cause is inconsistency in the measurements. For example, one unit delivered 6.8 kW in one test and 5.5 kW in another at the same outdoor temperature and compressor speed. A model that is given only those conditions cannot reproduce both results.
+The mean COP error exceeds the median because a few tests are predicted poorly. Eight of the 13 units have a mean error below 5% (Figure 4), while ten of the 218 tests account for 54% of the total squared error. Part of the cause is inconsistency in the measurements. For example, one unit delivered 23,200 Btu/h in one test and 18,700 Btu/h in another at the same outdoor temperature and compressor speed. A model that is given only those conditions cannot reproduce both results.
 
 ![Eight of 13 units have a mean COP error below 5%](figures/by_unit.png)
 

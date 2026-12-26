@@ -12,8 +12,8 @@ import pandas as pd
 from model import calibrate, installed
 from model.heat_pump import HeatPump
 from model.installed import InstalledHeatPump, SystemType
+from model.units import BTU_PER_KWH
 
-_KW_PER_KBTU_PER_H = 0.29307107
 _WARM_RATING_TEMP_C = calibrate.fahrenheit_to_celsius(47.0)
 _COLD_RATING_TEMP_C = calibrate.fahrenheit_to_celsius(5.0)
 
@@ -29,15 +29,15 @@ _MIN_BIN_ELECTRICITY_KWH = 30.0
 
 # Average ratings of the 160 heat pumps metered in Maine, Table 14 of Efficiency Maine Trust (2026).
 _MAINE_RATING_TEMPS_C = calibrate.fahrenheit_to_celsius(np.array([47.0, 17.0, 5.0]))
-_MAINE_MIN_HEAT_KW = np.array([3.694, 3.594, 2.945]) * _KW_PER_KBTU_PER_H
-_MAINE_MAX_HEAT_KW = np.array([22.130, 18.287, 16.604]) * _KW_PER_KBTU_PER_H
+_MAINE_MIN_HEAT_BTU_PER_H = np.array([3694.0, 3594.0, 2945.0])
+_MAINE_MAX_HEAT_BTU_PER_H = np.array([22130.0, 18287.0, 16604.0])
 _MAINE_MIN_HEAT_COP = np.array([4.66, 3.02, 2.63])
 _MAINE_MAX_HEAT_COP = np.array([2.95, 2.40, 2.21])
 
 # Example house: the average heat loss of the Maine homes at 5 F, falling to zero at 60 F.
-_EXAMPLE_DESIGN_LOAD_KW = 25.7 * _KW_PER_KBTU_PER_H
+_EXAMPLE_DESIGN_LOAD_BTU_PER_H = 25_700
 _EXAMPLE_BALANCE_TEMP_C = calibrate.fahrenheit_to_celsius(60.0)
-_EXAMPLE_NOMINAL_HEAT_KW = 12.0
+_EXAMPLE_NOMINAL_HEAT_BTU_PER_H = 41_000
 _WEATHER_PATH = calibrate.DATA_DIR.parents[1] / "data" / "meteorological_observations_11_27_2024-3_31_2026.csv"
 _EXAMPLE_SEASON = ("2025-04-01", "2026-03-31 23:59")
 
@@ -61,7 +61,7 @@ def load_maine_curve() -> pd.DataFrame:
     """Loads the average performance of the Maine heat pumps against outdoor temperature."""
     curve = pd.read_csv(calibrate.DATA_DIR / "maine_metered_curve.csv", comment="#")
     curve["outdoor_temp_c"] = calibrate.fahrenheit_to_celsius(curve["outdoor_temp_f"])
-    curve["heat_kw"] = curve["power_kw"] * curve["cop"]
+    curve["heat_btu_per_h"] = curve["power_kw"] * curve["cop"] * BTU_PER_KWH
     return curve
 
 
@@ -86,23 +86,27 @@ def build_laboratory_models(units: pd.DataFrame, size_ratio: float = _ASSUMED_SI
     """
     models = {}
     for name, rating in _load_ratings().iterrows():
-        max_heat_kw = rating["max_heat_47f_kbtuh"] * _KW_PER_KBTU_PER_H
-        cold_heat_kw = rating["max_heat_5f_kbtuh"] * _KW_PER_KBTU_PER_H
-        temps_c, heats_kw, cops = [_COLD_RATING_TEMP_C], [cold_heat_kw], [rating["max_heat_cop_5f"]]
-        min_heat_kw = max_heat_kw
-        if np.isfinite(rating["min_heat_47f_kbtuh"]):
-            min_heat_kw = rating["min_heat_47f_kbtuh"] * _KW_PER_KBTU_PER_H
+        max_heat_btu_per_h = rating["max_heat_47f_kbtu_per_h"] * 1000
+        cold_heat_btu_per_h = rating["max_heat_5f_kbtu_per_h"] * 1000
+        temps_c, heats_btu_per_h, cops = [_COLD_RATING_TEMP_C], [cold_heat_btu_per_h], [rating["max_heat_cop_5f"]]
+        min_heat_btu_per_h = max_heat_btu_per_h
+        if np.isfinite(rating["min_heat_47f_kbtu_per_h"]):
+            min_heat_btu_per_h = rating["min_heat_47f_kbtu_per_h"] * 1000
             temps_c.append(_WARM_RATING_TEMP_C)
-            heats_kw.append(min_heat_kw)
+            heats_btu_per_h.append(min_heat_btu_per_h)
             cops.append(rating["min_heat_cop_47f"])
         models[name] = (
-            HeatPump(max_heat_kw, min_heat_fraction=min_heat_kw / max_heat_kw, shutoff_temp_c=_SHUTOFF_TEMP_C)
-            .calibrate_to_tests(temps_c, heats_kw, cops)
-            .calibrate_max_heat([_COLD_RATING_TEMP_C, _WARM_RATING_TEMP_C], [cold_heat_kw, max_heat_kw])
+            HeatPump(
+                max_heat_btu_per_h,
+                min_heat_fraction=min_heat_btu_per_h / max_heat_btu_per_h,
+                shutoff_temp_c=_SHUTOFF_TEMP_C,
+            )
+            .calibrate_to_tests(temps_c, heats_btu_per_h, cops)
+            .calibrate_max_heat([_COLD_RATING_TEMP_C, _WARM_RATING_TEMP_C], [cold_heat_btu_per_h, max_heat_btu_per_h])
         )
     for name, unit in units.iterrows():
         if name not in models:
-            models[name] = HeatPump(size_ratio * unit["peak_heat_kw"], shutoff_temp_c=_SHUTOFF_TEMP_C)
+            models[name] = HeatPump(size_ratio * unit["peak_heat_btu_per_h"], shutoff_temp_c=_SHUTOFF_TEMP_C)
     return models
 
 
@@ -110,16 +114,16 @@ def build_maine_model() -> HeatPump:
     """Builds a heat pump with the average ratings of the Maine units."""
     return (
         HeatPump(
-            _MAINE_MAX_HEAT_KW[0],
-            min_heat_fraction=_MAINE_MIN_HEAT_KW[0] / _MAINE_MAX_HEAT_KW[0],
+            _MAINE_MAX_HEAT_BTU_PER_H[0],
+            min_heat_fraction=_MAINE_MIN_HEAT_BTU_PER_H[0] / _MAINE_MAX_HEAT_BTU_PER_H[0],
             shutoff_temp_c=_SHUTOFF_TEMP_C,
         )
         .calibrate_to_tests(
             np.tile(_MAINE_RATING_TEMPS_C, 2),
-            np.concatenate([_MAINE_MIN_HEAT_KW, _MAINE_MAX_HEAT_KW]),
+            np.concatenate([_MAINE_MIN_HEAT_BTU_PER_H, _MAINE_MAX_HEAT_BTU_PER_H]),
             np.concatenate([_MAINE_MIN_HEAT_COP, _MAINE_MAX_HEAT_COP]),
         )
-        .calibrate_max_heat(_MAINE_RATING_TEMPS_C, _MAINE_MAX_HEAT_KW)
+        .calibrate_max_heat(_MAINE_RATING_TEMPS_C, _MAINE_MAX_HEAT_BTU_PER_H)
     )
 
 
@@ -129,9 +133,11 @@ def add_laboratory_power(hours: pd.DataFrame, models: dict[str, HeatPump]) -> pd
     power_kw = pd.Series(0.0, index=hours.index)
     for name, group in hours.groupby("unit"):
         # Heat beyond the maximum is charged at the COP of maximum output.
-        result = models[name].run_at_load(group["heat_kw"], group["outdoor_temp_c"])
-        power_kw[group.index] = np.where(group["heat_kw"] > 0, group["heat_kw"] / result.cop, 0)
-    hours["heat_kwh"] = hours["heat_kw"] * hours["hours"]
+        result = models[name].run_at_load(group["heat_btu_per_h"], group["outdoor_temp_c"])
+        power_kw[group.index] = np.where(
+            group["heat_btu_per_h"] > 0, group["heat_btu_per_h"] / (result.cop * BTU_PER_KWH), 0
+        )
+    hours["heat_btu"] = hours["heat_btu_per_h"] * hours["hours"]
     hours["electricity_kwh"] = hours["power_kw"] * hours["hours"]
     hours["laboratory_kwh"] = power_kw * hours["hours"]
     return hours
@@ -153,7 +159,7 @@ def compute_temperature_effect(hours: pd.DataFrame) -> pd.DataFrame:
     totals = totals[totals["electricity_kwh"] > _MIN_BIN_ELECTRICITY_KWH]
     factors = (totals["laboratory_kwh"] / totals["electricity_kwh"]).unstack()
     relative = factors.div(factors[_REFERENCE_BIN], axis=0)
-    average_temp_c = (hours["outdoor_temp_c"] * hours["heat_kwh"]).groupby(bins).sum() / hours["heat_kwh"].groupby(
+    average_temp_c = (hours["outdoor_temp_c"] * hours["heat_btu"]).groupby(bins).sum() / hours["heat_btu"].groupby(
         bins
     ).sum()
     quartiles = relative.quantile([0.25, 0.5, 0.75]).T
@@ -175,11 +181,11 @@ def summarize_units(hours: pd.DataFrame, units: pd.DataFrame) -> pd.DataFrame:
     hours = hours.assign(
         corrected_kwh=hours["laboratory_kwh"] / installed.compute_temperature_factor(hours["outdoor_temp_c"])
     )
-    totals = hours.groupby("unit")[["heat_kwh", "electricity_kwh", "laboratory_kwh", "corrected_kwh"]].sum()
+    totals = hours.groupby("unit")[["heat_btu", "electricity_kwh", "laboratory_kwh", "corrected_kwh"]].sum()
     units = units.join(totals)
     return units.assign(
-        field_cop=units["heat_kwh"] / units["electricity_kwh"],
-        laboratory_cop=units["heat_kwh"] / units["laboratory_kwh"],
+        field_cop=units["heat_btu"] / (units["electricity_kwh"] * BTU_PER_KWH),
+        laboratory_cop=units["heat_btu"] / (units["laboratory_kwh"] * BTU_PER_KWH),
         seasonal_factor=units["laboratory_kwh"] / units["electricity_kwh"],
         field_factor=units["corrected_kwh"] / units["electricity_kwh"],
     )
@@ -221,8 +227,8 @@ def evaluate_maine() -> pd.DataFrame:
     laboratory = build_maine_model()
     typical = InstalledHeatPump.from_system_type(laboratory, SystemType.DUCTLESS_SINGLE_ZONE)
     return curve.assign(
-        laboratory_cop=laboratory.run_at_load(curve["heat_kw"], curve["outdoor_temp_c"]).cop,
-        installed_cop=typical.run_at_load(curve["heat_kw"], curve["outdoor_temp_c"]).cop,
+        laboratory_cop=laboratory.run_at_load(curve["heat_btu_per_h"], curve["outdoor_temp_c"]).cop,
+        installed_cop=typical.run_at_load(curve["heat_btu_per_h"], curve["outdoor_temp_c"]).cop,
     )
 
 
@@ -234,10 +240,10 @@ def estimate_example_season() -> pd.DataFrame:
     """
     weather = pd.read_csv(_WEATHER_PATH, parse_dates=["time"]).set_index("time")["temp"]
     outdoor_temp_c = weather.sort_index().loc[slice(*_EXAMPLE_SEASON)].dropna()
-    load_kw = _EXAMPLE_DESIGN_LOAD_KW * np.clip(
+    load_btu_per_h = _EXAMPLE_DESIGN_LOAD_BTU_PER_H * np.clip(
         (_EXAMPLE_BALANCE_TEMP_C - outdoor_temp_c) / (_EXAMPLE_BALANCE_TEMP_C - _COLD_RATING_TEMP_C), 0, None
     )
-    laboratory = HeatPump(_EXAMPLE_NOMINAL_HEAT_KW)
+    laboratory = HeatPump(_EXAMPLE_NOMINAL_HEAT_BTU_PER_H)
     cases = {("laboratory", ""): laboratory}
     for system_type in SystemType:
         for percentile in (25, 50, 75):
@@ -246,13 +252,13 @@ def estimate_example_season() -> pd.DataFrame:
             )
     rows = {}
     for name, heat_pump in cases.items():
-        result = heat_pump.run_at_load(load_kw, outdoor_temp_c)
+        result = heat_pump.run_at_load(load_btu_per_h, outdoor_temp_c)
         rows[name] = {
-            "seasonal_cop": result.heat_kw.sum() / result.power_kw.sum(),
-            "heat_kwh": result.heat_kw.sum(),
+            "seasonal_cop": result.heat_btu_per_h.sum() / (result.power_kw.sum() * BTU_PER_KWH),
+            "heat_btu": result.heat_btu_per_h.sum(),
             "electricity_kwh": result.power_kw.sum(),
-            "unmet_share": result.unmet_load_kw.sum() / load_kw.sum(),
-            "hours": len(load_kw),
+            "unmet_share": result.unmet_load_btu_per_h.sum() / load_btu_per_h.sum(),
+            "hours": len(load_btu_per_h),
         }
     return pd.DataFrame(rows).T
 
@@ -264,17 +270,18 @@ def split_shortfall(summary: pd.DataFrame) -> pd.DataFrame:
         One row per home. Each column adds one loss to those before it.
     """
     split = load_electricity_split()
-    heat_before_defrost_kwh = split["heat_kwh"] + split["defrost_heat_kwh"]
+    heat_btu = split["heat_btu"]
+    auxiliary_btu = split["auxiliary_kwh"] * BTU_PER_KWH
     running_kwh = split["heating_power_kwh"]
     defrosting_kwh = running_kwh + split["defrost_power_kwh"]
     all_kwh = defrosting_kwh + split["off_power_kwh"]
     return pd.DataFrame(
         {
             "laboratory": summary["laboratory_cop"].reindex(split.index),
-            "heating": heat_before_defrost_kwh / running_kwh,
-            "with_defrost": split["heat_kwh"] / defrosting_kwh,
-            "with_standby": split["heat_kwh"] / all_kwh,
-            "with_auxiliary": (split["heat_kwh"] + split["auxiliary_kwh"]) / (all_kwh + split["auxiliary_kwh"]),
+            "heating": (heat_btu + split["defrost_heat_btu"]) / (running_kwh * BTU_PER_KWH),
+            "with_defrost": heat_btu / (defrosting_kwh * BTU_PER_KWH),
+            "with_standby": heat_btu / (all_kwh * BTU_PER_KWH),
+            "with_auxiliary": (heat_btu + auxiliary_btu) / (all_kwh * BTU_PER_KWH + auxiliary_btu),
         }
     )
 

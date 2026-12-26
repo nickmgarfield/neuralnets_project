@@ -115,7 +115,7 @@ For single-zone units, we took the range from the Maine study instead, because e
 
 ### What this means for a homeowner
 
-Table 4 applies the model to a house with the average heat loss of the Maine study, 25.7 kBtu/h (7.5 kW) at 5 °F (−15 °C), over the year ending in March 2026. The house needs about 18,300 kWh of heat. The same heat pump would use about 5,600 kWh if it performed as in the laboratory.
+Table 4 applies the model to a house with the average heat loss of the Maine study, 25,700 Btu/h at 5 °F (−15 °C), over the year ending in March 2026. The house needs about 63 million Btu of heat. The same heat pump would use about 5,600 kWh if it performed as in the laboratory.
 
 *Table 4. Estimated heating electricity for an average Maine home.*
 

@@ -8,19 +8,17 @@ import numpy as np
 import pandas as pd
 
 from model import calibrate
-from model.boiler import KWH_PER_GALLON, BoilerControl, OilBoiler
+from model.boiler import BTU_PER_GALLON_OIL, BoilerControl, OilBoiler
 from model.validate import format_error_table
 
-_KW_PER_BTU_PER_H = 0.29307107e-3
-
-# Heat needed by the source's example house on its design day, 40,000 Btu/h.
-_EXAMPLE_DESIGN_LOAD_KW = 40_000 * _KW_PER_BTU_PER_H
+# Heat needed by the source's example house on its design day.
+_EXAMPLE_DESIGN_LOAD_BTU_PER_H = 40_000
 
 _PART_LOAD_MODES = ("heating", "hot_water", "mixed")
 
 
 def load_boiler_tests(representative_only: bool = True) -> pd.DataFrame:
-    """Loads the laboratory tests and converts them to SI units.
+    """Loads the laboratory tests.
 
     Args:
         representative_only: Whether to leave out tests at unusual drafts or temperatures.
@@ -29,8 +27,7 @@ def load_boiler_tests(representative_only: bool = True) -> pd.DataFrame:
         One row per test, including the average heat output and fuel use.
     """
     tests = pd.read_csv(calibrate.DATA_DIR / "boiler_tests.csv", comment="#", dtype={"unit": str})
-    tests["heat_kw"] = tests["output_btuh"] * _KW_PER_BTU_PER_H
-    tests["fuel_kw"] = tests["input_btuh"] * _KW_PER_BTU_PER_H
+    tests = tests.rename(columns={"output_btu_per_h": "heat_btu_per_h", "input_btu_per_h": "fuel_btu_per_h"})
     return tests[tests["representative"] == 1].reset_index(drop=True) if representative_only else tests
 
 
@@ -40,13 +37,13 @@ def load_boiler_units() -> pd.DataFrame:
     return units.set_index("unit")
 
 
-def calibrate_boiler(tests: pd.DataFrame, nominal_heat_kw: float) -> OilBoiler:
+def calibrate_boiler(tests: pd.DataFrame, nominal_heat_btu_per_h: float) -> OilBoiler:
     """Calibrates a boiler to the tests of one unit."""
-    return OilBoiler(nominal_heat_kw).calibrate_to_tests(tests["heat_kw"], tests["fuel_kw"])
+    return OilBoiler(nominal_heat_btu_per_h).calibrate_to_tests(tests["heat_btu_per_h"], tests["fuel_btu_per_h"])
 
 
 def _compute_fuel_errors(boiler: OilBoiler, tests: pd.DataFrame) -> np.ndarray:
-    return np.log(boiler.run_at_load(tests["heat_kw"]).fuel_kw / tests["fuel_kw"]).to_numpy()
+    return np.log(boiler.run_at_load(tests["heat_btu_per_h"]).fuel_btu_per_h / tests["fuel_btu_per_h"]).to_numpy()
 
 
 def evaluate_part_load(tests: pd.DataFrame, units: pd.DataFrame) -> pd.DataFrame:
@@ -66,17 +63,17 @@ def evaluate_part_load(tests: pd.DataFrame, units: pd.DataFrame) -> pd.DataFrame
         is_steady = unit_tests["mode"] == "steady"
         if not is_part_load.any():
             continue
-        nominal_heat_kw = unit_tests.loc[is_steady, "heat_kw"].mean()
+        nominal_heat_btu_per_h = unit_tests.loc[is_steady, "heat_btu_per_h"].mean()
         part_load = unit_tests[is_part_load].copy()
-        part_load["heat_fraction"] = part_load["heat_kw"] / nominal_heat_kw
+        part_load["heat_fraction"] = part_load["heat_btu_per_h"] / nominal_heat_btu_per_h
 
-        two_test_boiler = calibrate_boiler(unit_tests[~is_part_load], nominal_heat_kw)
+        two_test_boiler = calibrate_boiler(unit_tests[~is_part_load], nominal_heat_btu_per_h)
         part_load["two_test"] = _compute_fuel_errors(two_test_boiler, part_load)
         for index in part_load.index:
-            calibrated_boiler = calibrate_boiler(unit_tests.drop(index), nominal_heat_kw)
+            calibrated_boiler = calibrate_boiler(unit_tests.drop(index), nominal_heat_btu_per_h)
             part_load.loc[index, "calibrated"] = _compute_fuel_errors(calibrated_boiler, part_load.loc[[index]])[0]
-        label_fuel_kw = part_load["heat_kw"] / (units.loc[unit, "afue_pct"] / 100)
-        part_load["label"] = np.log(label_fuel_kw / part_load["fuel_kw"])
+        label_fuel_btu_per_h = part_load["heat_btu_per_h"] / (units.loc[unit, "afue_pct"] / 100)
+        part_load["label"] = np.log(label_fuel_btu_per_h / part_load["fuel_btu_per_h"])
         results.append(part_load)
     return pd.concat(results)
 
@@ -95,8 +92,8 @@ def fit_units(tests: pd.DataFrame, units: pd.DataFrame) -> pd.DataFrame:
     fitted = units.assign(steady_efficiency=units["steady_pct"] / 100, idle_loss_fraction=units["idle_pct"] / 100)
     for unit, unit_tests in tests.groupby("unit"):
         if unit_tests["mode"].isin(_PART_LOAD_MODES).any():
-            nominal_heat_kw = unit_tests.loc[unit_tests["mode"] == "steady", "heat_kw"].mean()
-            boiler = calibrate_boiler(unit_tests, nominal_heat_kw)
+            nominal_heat_btu_per_h = unit_tests.loc[unit_tests["mode"] == "steady", "heat_btu_per_h"].mean()
+            boiler = calibrate_boiler(unit_tests, nominal_heat_btu_per_h)
             fitted.loc[unit, "steady_efficiency"] = boiler.steady_efficiency
             fitted.loc[unit, "idle_loss_fraction"] = boiler.idle_loss_fraction
     return fitted
@@ -199,11 +196,11 @@ def compute_temperature_effect() -> pd.DataFrame:
     for unit, modes in (("5", ("heating",)), ("8", ("idle",))):
         unit_tests = tests[tests["unit"] == unit]
         steady = unit_tests[unit_tests["mode"] == "steady"]
-        nominal_heat_kw = steady["heat_kw"].mean()
-        nominal_fuel_kw = steady["fuel_kw"].mean()
+        nominal_heat_btu_per_h = steady["heat_btu_per_h"].mean()
+        nominal_fuel_btu_per_h = steady["fuel_btu_per_h"].mean()
         for test in unit_tests[unit_tests["mode"].isin(modes) & unit_tests["boiler_temp_f"].notna()].itertuples():
-            heat_fraction = test.heat_kw / nominal_heat_kw
-            idle_loss_fraction = (test.fuel_kw / nominal_fuel_kw - heat_fraction) / (1 - heat_fraction)
+            heat_fraction = test.heat_btu_per_h / nominal_heat_btu_per_h
+            idle_loss_fraction = (test.fuel_btu_per_h / nominal_fuel_btu_per_h - heat_fraction) / (1 - heat_fraction)
             rows.append(
                 {
                     "unit": unit,
@@ -244,14 +241,14 @@ def compare_example_house(units: pd.DataFrame, size_ratio: float = 3) -> pd.Data
     Returns:
         Annual efficiency and oil use with an 84% label, and with each kind of control at 84% combustion efficiency.
     """
-    nominal_heat_kw = size_ratio * _EXAMPLE_DESIGN_LOAD_KW
-    average_load_kw = nominal_heat_kw * compute_source_full_load_hours(units, size_ratio) / 8760
+    nominal_heat_btu_per_h = size_ratio * _EXAMPLE_DESIGN_LOAD_BTU_PER_H
+    average_load_btu_per_h = nominal_heat_btu_per_h * compute_source_full_load_hours(units, size_ratio) / 8760
     rows = {"label": 0.84}
     for control in BoilerControl:
-        boiler = OilBoiler.from_inspection(nominal_heat_kw, combustion_efficiency=0.84, control=control)
-        rows[control.value] = float(boiler.run_at_load(average_load_kw).efficiency)
+        boiler = OilBoiler.from_inspection(nominal_heat_btu_per_h, combustion_efficiency=0.84, control=control)
+        rows[control.value] = float(boiler.run_at_load(average_load_btu_per_h).efficiency)
     example = pd.DataFrame({"efficiency": rows})
-    example["gallons"] = average_load_kw * 8760 / example["efficiency"] / KWH_PER_GALLON
+    example["gallons"] = average_load_btu_per_h * 8760 / example["efficiency"] / BTU_PER_GALLON_OIL
     return example
 
 

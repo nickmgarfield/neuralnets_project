@@ -3,7 +3,7 @@
 # outside_leakage_cfm50: leakage of supply and return ducts to outside the house, at a test pressure of 50 Pa.
 # system_pct: heat that portable heaters needed to hold the same temperature, over furnace output.
 # The six sealed homes are among the 22. The source gives no separate airflow, heat or temperatures for them, so those of the 22 are repeated.
-group,homes,floor_area_ft2,room_temp_f,outdoor_temp_f,heat_kw,register_flow_cfm,supply_pressure_pa,return_pressure_pa,insulation_r,outside_leakage_cfm50,delivery_pct,system_pct
-all,22,1610,72.5,39.2,10.972,862,47.4,58.6,7,435.6,56.2,71.0
-before_sealing,6,1610,72.5,39.2,10.972,862,47.4,58.6,7,541,,69
-after_sealing,6,1610,72.5,39.2,10.972,862,47.4,58.6,7,161,,83
+group,homes,floor_area_ft2,room_temp_f,outdoor_temp_f,heat_btu_per_h,register_flow_cfm,supply_pressure_pa,return_pressure_pa,insulation_r,outside_leakage_cfm50,delivery_pct,system_pct
+all,22,1610,72.5,39.2,37438,862,47.4,58.6,7,435.6,56.2,71.0
+before_sealing,6,1610,72.5,39.2,37438,862,47.4,58.6,7,541,,69
+after_sealing,6,1610,72.5,39.2,37438,862,47.4,58.6,7,161,,83

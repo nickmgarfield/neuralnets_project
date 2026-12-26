@@ -6,9 +6,10 @@ import pytest
 
 from model import calibrate, cycle, refrigerant, validate
 from model.heat_pump import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD, HeatPump
+from model.units import BTU_PER_KWH
 
-HEAT_PUMP = HeatPump(nominal_heat_kw=6.0)
-FROST_FREE_HEAT_PUMP = HeatPump(nominal_heat_kw=6.0, has_frost_losses=False)
+HEAT_PUMP = HeatPump(nominal_heat_btu_per_h=20_000)
+FROST_FREE_HEAT_PUMP = HeatPump(nominal_heat_btu_per_h=20_000, has_frost_losses=False)
 TYPICAL_AIR_CAPACITY_RATE = 0.055
 
 
@@ -114,36 +115,36 @@ def test_solver_converges_for_unusual_units_and_weather():
         assert np.all(np.diff(fixed_weather.displacement) > -1e-9)
 
 
-@pytest.mark.parametrize("load_kw", [0.8, 2.0, np.inf])
-def test_cop_stays_below_the_carnot_limit(load_kw):
+@pytest.mark.parametrize("load_btu_per_h", [2_700, 6_800, np.inf])
+def test_cop_stays_below_the_carnot_limit(load_btu_per_h):
     outdoor_temps_c = np.linspace(-25, 15, 81)
     carnot_cop = (21 + 273.15) / (21 - outdoor_temps_c)
-    assert np.all(FROST_FREE_HEAT_PUMP.compute_cop(outdoor_temps_c, load_kw) < carnot_cop)
+    assert np.all(FROST_FREE_HEAT_PUMP.compute_cop(outdoor_temps_c, load_btu_per_h) < carnot_cop)
 
 
-@pytest.mark.parametrize("load_kw", [0.8, 2.0])
-def test_cop_rises_with_outdoor_temperature(load_kw):
+@pytest.mark.parametrize("load_btu_per_h", [2_700, 6_800])
+def test_cop_rises_with_outdoor_temperature(load_btu_per_h):
     outdoor_temps_c = np.linspace(-25, 15, 81)
-    assert np.all(np.diff(FROST_FREE_HEAT_PUMP.compute_cop(outdoor_temps_c, load_kw)) > 0)
+    assert np.all(np.diff(FROST_FREE_HEAT_PUMP.compute_cop(outdoor_temps_c, load_btu_per_h)) > 0)
 
 
 def test_cop_improves_with_cooler_room_more_airflow_and_part_load():
     assert HEAT_PUMP.compute_cop(-5, 2.0, indoor_temp_c=18) > HEAT_PUMP.compute_cop(-5, 2.0, indoor_temp_c=23)
     assert HEAT_PUMP.compute_cop(-5, 3.0, airflow_fraction=1.0) > HEAT_PUMP.compute_cop(-5, 3.0, airflow_fraction=0.5)
-    assert HEAT_PUMP.compute_cop(0, load_kw=3.0) > HEAT_PUMP.compute_cop(0)
+    assert HEAT_PUMP.compute_cop(0, load_btu_per_h=10_000) > HEAT_PUMP.compute_cop(0)
 
 
 def test_calibration_recovers_a_known_unit():
     true_constants = cycle.UnitConstants(0.14, 0.12, 2.0, 0.02, 1.6, 0.8)
-    true_unit = HeatPump(nominal_heat_kw=6.0, constants=true_constants)
+    true_unit = HeatPump(nominal_heat_btu_per_h=20_000, constants=true_constants)
     outdoor_temps_c = np.array([8.3, 8.3, -8.3, -8.3, -20])
-    heats_kw = np.array([6.0, 1.8, 4.0, 2.0, 3.0])
+    heats_btu_per_h = np.array([20_000, 6_000, 13_000, 6_800, 10_000])
     calibrated = HEAT_PUMP.calibrate_to_tests(
-        outdoor_temps_c, heats_kw, true_unit.compute_steady_cop(heats_kw, outdoor_temps_c)
+        outdoor_temps_c, heats_btu_per_h, true_unit.compute_steady_cop(heats_btu_per_h, outdoor_temps_c)
     )
 
     def compute_error(heat_pump):
-        return abs(np.log(heat_pump.compute_steady_cop(2.5, -12) / true_unit.compute_steady_cop(2.5, -12)))
+        return abs(np.log(heat_pump.compute_steady_cop(8_500, -12) / true_unit.compute_steady_cop(8_500, -12)))
 
     assert compute_error(calibrated) < 0.03 < compute_error(HEAT_PUMP)
 
@@ -152,26 +153,28 @@ def test_speed_and_heat_are_consistent():
     outdoor_temps_c = np.array([-20.0, -8.0, 8.3])
     speeds = [0.4, 0.9, 1.0]
     result = HEAT_PUMP.run_at_speed(speeds, outdoor_temps_c)
-    assert HEAT_PUMP.compute_required_speed(result.heat_kw, outdoor_temps_c) == pytest.approx(speeds, rel=1e-3)
-    assert result.cop == pytest.approx(HEAT_PUMP.compute_steady_cop(result.heat_kw, outdoor_temps_c), rel=1e-6)
+    assert HEAT_PUMP.compute_required_speed(result.heat_btu_per_h, outdoor_temps_c) == pytest.approx(speeds, rel=1e-3)
+    assert result.cop == pytest.approx(HEAT_PUMP.compute_steady_cop(result.heat_btu_per_h, outdoor_temps_c), rel=1e-6)
 
 
 def test_max_heat_equals_nominal_heat_at_the_nominal_temperature():
-    assert HEAT_PUMP.compute_max_heat(8.3) == pytest.approx(6.0, rel=1e-3)
+    assert HEAT_PUMP.compute_max_heat(8.3) == pytest.approx(20_000, rel=1e-3)
 
 
 def test_max_heat_passes_through_data_sheet_points():
-    heat_pump = FROST_FREE_HEAT_PUMP.calibrate_max_heat(outdoor_temp_c=[8.3, -15, -8.3], max_heat_kw=[6.0, 4.4, 5.1])
-    assert heat_pump.compute_max_heat([-15, -8.3, 8.3]) == pytest.approx([4.4, 5.1, 6.0], rel=2e-3)
-    assert heat_pump.compute_max_heat(-20) < 4.4
+    heat_pump = FROST_FREE_HEAT_PUMP.calibrate_max_heat(
+        outdoor_temp_c=[8.3, -15, -8.3], max_heat_btu_per_h=[20_000, 15_000, 17_000]
+    )
+    assert heat_pump.compute_max_heat([-15, -8.3, 8.3]) == pytest.approx([15_000, 17_000, 20_000], rel=2e-3)
+    assert heat_pump.compute_max_heat(-20) < 15_000
     assert heat_pump.compute_max_heat(-15, indoor_temp_c=16) > heat_pump.compute_max_heat(-15, indoor_temp_c=24)
 
 
 def test_heat_power_and_unmet_load_add_up():
-    loads_kw = np.array([0, 0.3, 3, 9])
-    result = HEAT_PUMP.run_at_load(loads_kw, outdoor_temp_c=0.0)
-    np.testing.assert_allclose(result.heat_kw + result.unmet_load_kw, loads_kw)
-    np.testing.assert_allclose(result.heat_kw[1:] / result.power_kw[1:], result.cop[1:])
+    loads_btu_per_h = np.array([0, 1_000, 10_000, 30_000])
+    result = HEAT_PUMP.run_at_load(loads_btu_per_h, outdoor_temp_c=0.0)
+    np.testing.assert_allclose(result.heat_btu_per_h + result.unmet_load_btu_per_h, loads_btu_per_h)
+    np.testing.assert_allclose(result.heat_btu_per_h[1:] / (result.power_kw[1:] * BTU_PER_KWH), result.cop[1:])
 
 
 def test_no_load_uses_no_power():
@@ -181,23 +184,23 @@ def test_no_load_uses_no_power():
 
 
 def test_cycling_lowers_cop():
-    min_heat_kw = HEAT_PUMP.min_heat_fraction * HEAT_PUMP.nominal_heat_kw
-    assert HEAT_PUMP.compute_cop(0, load_kw=0.3) < HEAT_PUMP.compute_cop(0, load_kw=min_heat_kw)
+    min_heat_btu_per_h = HEAT_PUMP.min_heat_fraction * HEAT_PUMP.nominal_heat_btu_per_h
+    assert HEAT_PUMP.compute_cop(0, load_btu_per_h=1_000) < HEAT_PUMP.compute_cop(0, load_btu_per_h=min_heat_btu_per_h)
 
 
 def test_unit_is_off_below_the_shutoff_temperature():
-    assert HEAT_PUMP.run_at_load(3, outdoor_temp_c=-30).unmet_load_kw == 3
+    assert HEAT_PUMP.run_at_load(10_000, outdoor_temp_c=-30).unmet_load_btu_per_h == 10_000
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"nominal_heat_kw": 0},
-        {"nominal_heat_kw": 6, "min_heat_fraction": 1.5},
-        {"nominal_heat_kw": 6, "full_airflow_m3_per_h": 0},
-        {"nominal_heat_kw": 6, "nominal_speed": 0},
-        {"nominal_heat_kw": 6, "top_speed_temps_c": (0, 10), "top_speed_fractions": (1,)},
-        {"nominal_heat_kw": 6, "top_speed_temps_c": (10, 0), "top_speed_fractions": (1, 1)},
+        {"nominal_heat_btu_per_h": 0},
+        {"nominal_heat_btu_per_h": 20_000, "min_heat_fraction": 1.5},
+        {"nominal_heat_btu_per_h": 20_000, "full_airflow_m3_per_h": 0},
+        {"nominal_heat_btu_per_h": 20_000, "nominal_speed": 0},
+        {"nominal_heat_btu_per_h": 20_000, "top_speed_temps_c": (0, 10), "top_speed_fractions": (1,)},
+        {"nominal_heat_btu_per_h": 20_000, "top_speed_temps_c": (10, 0), "top_speed_fractions": (1, 1)},
     ],
 )
 def test_invalid_heat_pump_is_rejected(arguments):
@@ -211,4 +214,4 @@ def test_invalid_conditions_are_rejected():
     with pytest.raises(ValueError):
         HEAT_PUMP.run_at_speed(0, outdoor_temp_c=0)
     with pytest.raises(ValueError):
-        HEAT_PUMP.calibrate_to_tests(outdoor_temp_c=[0], heat_kw=[1], cop=[0])
+        HEAT_PUMP.calibrate_to_tests(outdoor_temp_c=[0], heat_btu_per_h=[1], cop=[0])

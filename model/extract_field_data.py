@@ -21,8 +21,8 @@ import numpy as np
 import pandas as pd
 
 from model import calibrate
+from model.units import BTU_PER_KWH
 
-_BTU_PER_KWH = 3412.14
 _WINTER_MONTHS = (12, 1, 2, 3)
 _TEMP_BIN_F = 5.0
 # Edges of the heat output bins, as fractions of the unit's peak hour.
@@ -55,11 +55,14 @@ _M3_PER_S_PER_CFM = 4.719e-4
 def _group_hours(hours: pd.DataFrame) -> pd.DataFrame:
     """Averages the hours of one unit within bins of outdoor temperature and heat output."""
     temp_f = hours["outdoor_temp_c"] * 1.8 + 32
-    peak_heat_kw = hours["heat_kw"].quantile(_PEAK_QUANTILE)
+    peak_heat_btu_per_h = hours["heat_btu_per_h"].quantile(_PEAK_QUANTILE)
     groups = hours.groupby(
-        [np.floor(temp_f / _TEMP_BIN_F), pd.cut(hours["heat_kw"] / peak_heat_kw, _HEAT_BIN_EDGES, labels=False)]
+        [
+            np.floor(temp_f / _TEMP_BIN_F),
+            pd.cut(hours["heat_btu_per_h"] / peak_heat_btu_per_h, _HEAT_BIN_EDGES, labels=False),
+        ]
     )
-    binned = groups[["outdoor_temp_c", "heat_kw", "power_kw"]].mean()
+    binned = groups[["outdoor_temp_c", "heat_btu_per_h", "power_kw"]].mean()
     binned.insert(0, "hours", groups.size())
     return binned.reset_index(drop=True)
 
@@ -75,7 +78,7 @@ def _read_cadmus_file(path: pathlib.Path) -> pd.DataFrame:
     (sheet,) = (sheet for sheet in sheets.values() if any("COP" in str(column) for column in sheet.columns))
     # Column order is the same in every file, unlike the spelling of the first name.
     selected = sheet.iloc[:, [0, 1, 2, 3, 4, 5, 6, 9, 11, 16, 18]]
-    selected.columns = [*_CADMUS_COLUMNS, "temp_f", "power_kw", "resistance_kw", "heat_btu", "heating_flag"]
+    selected.columns = [*_CADMUS_COLUMNS, "temp_f", "power_kw", "resistance_kw", "heat_btu_per_h", "heating_flag"]
     return selected
 
 
@@ -97,13 +100,14 @@ def extract_cadmus(folder: pathlib.Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         (hours["heating_flag"] == "Y")
         & hours["time"].dt.month.isin(_WINTER_MONTHS)
         & (hours["resistance_kw"].fillna(0) < 0.01)
-    ].dropna(subset=["temp_f", "power_kw", "heat_btu"])
-    hours["heat_kw"] = hours["heat_btu"] / _BTU_PER_KWH
+    ].dropna(subset=["temp_f", "power_kw", "heat_btu_per_h"])
     hours["outdoor_temp_c"] = calibrate.fahrenheit_to_celsius(hours["temp_f"])
     hours["month"] = hours["time"].dt.month
 
     substantial = hours[hours["power_kw"] > _SUBSTANTIAL_POWER_KW]
-    months = substantial.assign(is_missing=substantial["heat_kw"] <= 0.001).groupby(["site", "outdoor_unit", "month"])
+    months = substantial.assign(is_missing=substantial["heat_btu_per_h"] <= 3.4).groupby(
+        ["site", "outdoor_unit", "month"]
+    )
     month_quality = months["is_missing"].agg(["mean", "size"])
     is_good = (month_quality["mean"] < _MAX_MISSING_HEAT_SHARE) & (month_quality["size"] >= _MIN_SUBSTANTIAL_HOURS)
     good_months = month_quality[is_good].reset_index()[["site", "outdoor_unit", "month"]]
@@ -122,7 +126,7 @@ def extract_cadmus(folder: pathlib.Path) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "study": "cadmus",
                 "system_type": _classify_cadmus_system(unit_hours["type"].iloc[0]),
                 "zones": unit_hours["zones"].iloc[0],
-                "peak_heat_kw": unit_hours["heat_kw"].quantile(_PEAK_QUANTILE),
+                "peak_heat_btu_per_h": unit_hours["heat_btu_per_h"].quantile(_PEAK_QUANTILE),
             }
         )
     return pd.concat(bins), pd.DataFrame(units)
@@ -146,7 +150,7 @@ def _read_nrel_file(path: pathlib.Path) -> tuple[pd.DataFrame, dict] | None:
     return_temp_c = calibrate.fahrenheit_to_celsius(minutes["RA_temp_F"])
     air_density = 1.2 * np.exp(-_NREL_ELEVATIONS_FT[site] * 0.3048 / 8400) * 293 / (supply_temp_c + 273.15)
     airflow_m3_per_s = _NREL_FAN_COEFFICIENTS[site] * np.cbrt(minutes["fan_pwr_kW"].clip(lower=0)) * _M3_PER_S_PER_CFM
-    measured_heat_kw = air_density * airflow_m3_per_s * 1.007 * (supply_temp_c - return_temp_c)
+    measured_heat_btu_per_h = air_density * airflow_m3_per_s * 1.007 * (supply_temp_c - return_temp_c) * BTU_PER_KWH
 
     strip_kw = minutes["AHU_pwr_kW"] - minutes["fan_pwr_kW"]
     strip_kw = strip_kw.where(strip_kw > _AUXILIARY_ON_KW, 0)
@@ -156,20 +160,21 @@ def _read_nrel_file(path: pathlib.Path) -> tuple[pd.DataFrame, dict] | None:
     power_kw = minutes["ODU_pwr_kW"] + minutes["fan_pwr_kW"]
     minutes = minutes.assign(
         # Heat drawn from the house during defrosting counts against the heat delivered.
-        heat_kw=(measured_heat_kw - strip_kw).clip(lower=0).where(is_heating, 0)
-        + measured_heat_kw.where(is_defrosting, 0),
+        heat_btu_per_h=(measured_heat_btu_per_h - strip_kw * BTU_PER_KWH).clip(lower=0).where(is_heating, 0)
+        + measured_heat_btu_per_h.where(is_defrosting, 0),
         power_kw=power_kw,
         heating_power_kw=power_kw.where(is_heating, 0),
         defrost_power_kw=power_kw.where(is_defrosting, 0),
         off_power_kw=power_kw.where(~is_on, 0),
-        defrost_heat_kw=-measured_heat_kw.where(is_defrosting, 0),
+        defrost_heat_btu_per_h=-measured_heat_btu_per_h.where(is_defrosting, 0),
         auxiliary_kw=strip_kw,
         outdoor_temp_c=calibrate.fahrenheit_to_celsius(minutes["OA_temp_F"]),
     )
-    value_columns = minutes.columns[minutes.columns.str.endswith(("_kw", "_c"))]
+    value_columns = minutes.columns[minutes.columns.str.endswith(("_kw", "_btu_per_h", "_c"))]
     hours = minutes.groupby(minutes["local_datetime"].str[:13])[value_columns].mean()
-    hours["heat_kw"] = hours["heat_kw"].clip(lower=0)
-    totals = hours[[c for c in value_columns if c.endswith("_kw")]].sum().rename(lambda c: c.replace("_kw", "_kwh"))
+    hours["heat_btu_per_h"] = hours["heat_btu_per_h"].clip(lower=0)
+    totals = hours[value_columns.drop("outdoor_temp_c")].sum()
+    totals = totals.rename(lambda c: c.replace("_btu_per_h", "_btu").replace("_kw", "_kwh"))
     name = f"NREL_{site:02d}"
     unit = {
         "unit": name,
@@ -177,7 +182,7 @@ def _read_nrel_file(path: pathlib.Path) -> tuple[pd.DataFrame, dict] | None:
         "study": "nrel",
         "system_type": "ducted",
         "zones": 1,
-        "peak_heat_kw": hours["heat_kw"].quantile(_PEAK_QUANTILE),
+        "peak_heat_btu_per_h": hours["heat_btu_per_h"].quantile(_PEAK_QUANTILE),
         **totals.drop("power_kwh").to_dict(),
     }
     return _group_hours(hours).assign(unit=name), unit
@@ -209,17 +214,17 @@ def main() -> None:
     cadmus_bins, cadmus_units = extract_cadmus(cadmus_folder)
     nrel_bins, nrel_units = extract_nrel(nrel_folder)
 
-    bins = pd.concat([cadmus_bins, nrel_bins]).round({"outdoor_temp_c": 2, "heat_kw": 4, "power_kw": 4})
+    bins = pd.concat([cadmus_bins, nrel_bins]).round({"outdoor_temp_c": 2, "heat_btu_per_h": 0, "power_kw": 4})
     _write(
-        bins[["unit", "hours", "outdoor_temp_c", "heat_kw", "power_kw"]],
+        bins[["unit", "hours", "outdoor_temp_c", "heat_btu_per_h", "power_kw"]],
         "field_hours.csv",
         "Winter performance of heat pumps in homes, averaged over hours with similar outdoor temperature and heat\n"
         "output. Written by model/extract_field_data.py, which names the sources and explains the selection. Power\n"
         "includes fans, defrosting and time spent off, but not resistance heat.",
     )
-    operating_columns = [column for column in nrel_units.columns if column.endswith("_kwh")]
+    operating_columns = [column for column in nrel_units.columns if column.endswith(("_kwh", "_btu"))]
     _write(
-        pd.concat([cadmus_units, nrel_units[cadmus_units.columns]]).round(2),
+        pd.concat([cadmus_units, nrel_units[cadmus_units.columns]]).round({"peak_heat_btu_per_h": 0}),
         "field_units.csv",
         "Heat pumps in field_hours.csv. Written by model/extract_field_data.py. Peak heat is the hourly output\n"
         "exceeded in 0.5% of hours.",
@@ -228,8 +233,8 @@ def main() -> None:
         nrel_units[["unit", *operating_columns]].round(0).astype({column: int for column in operating_columns}),
         "field_electricity_split.csv",
         "Heat and electricity of eleven ducted homes over one winter, by operating mode. Written by\n"
-        "model/extract_field_data.py. The auxiliary column is resistance heat, which heat_kwh excludes. Heat drawn\n"
-        "from the house to melt frost (defrost_heat_kwh) has been subtracted from heat_kwh.",
+        "model/extract_field_data.py. The auxiliary column is resistance heat, which heat_btu excludes. Heat drawn\n"
+        "from the house to melt frost (defrost_heat_btu) has been subtracted from heat_btu.",
     )
 
 

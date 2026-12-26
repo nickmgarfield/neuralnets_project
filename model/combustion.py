@@ -12,7 +12,8 @@ import dataclasses
 
 import numpy as np
 
-# Average heat capacities between room and flue temperature, and latent heat of water at 25 C, in kJ per mol.
+# Average heat capacities between room and flue temperature, and latent heat of water at 25 C, in kJ per mol
+# as in the source. Only their ratio to the heating value of the fuel matters.
 # From the NIST Chemistry WebBook, https://webbook.nist.gov/chemistry/.
 _CARBON_DIOXIDE_CAPACITY = 0.0410
 _WATER_VAPOR_CAPACITY = 0.0343
@@ -46,7 +47,7 @@ PROPANE = Fuel(carbon=3.0, hydrogen=8.0, heating_value_kj_per_mol=2219.2)
 NATURAL_GAS = Fuel(carbon=1.03, hydrogen=4.02, heating_value_kj_per_mol=908.0)
 
 # Propane contains 91,452 Btu per US gallon (https://www.eia.gov/energyexplained/units-and-calculators/).
-KWH_PER_GALLON_PROPANE = 91_452 / 3412.14
+BTU_PER_GALLON_PROPANE = 91_452
 
 
 def _compute_saturation_pressure(temp_c) -> np.ndarray:

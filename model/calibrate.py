@@ -12,10 +12,10 @@ import pandas as pd
 
 from model.cycle import UnitConstants
 from model.heat_pump import HeatPump
+from model.units import BTU_PER_KWH
 
 DATA_DIR = pathlib.Path(__file__).parent / "data"
 
-_KW_PER_BTU_PER_H = 0.29307107e-3
 _M3_PER_H_PER_CFM = 1.699011
 
 # Low enough that no laboratory test counts as cycling.
@@ -60,7 +60,7 @@ def fahrenheit_to_celsius(temp_f):
 
 
 def load_lab_tests(steady_only: bool = True) -> pd.DataFrame:
-    """Loads the laboratory tests and converts them to SI units.
+    """Loads the laboratory tests and converts temperatures and airflow to metric units.
 
     Args:
         steady_only: Whether to leave out tests with frost, defrosting or faults.
@@ -69,7 +69,6 @@ def load_lab_tests(steady_only: bool = True) -> pd.DataFrame:
         One row per test, including the nominal heat and full airflow of its unit.
     """
     tests = pd.read_csv(DATA_DIR / "lab_heating_tests.csv", comment="#")
-    tests["heat_kw"] = tests["heat_btuh"] * _KW_PER_BTU_PER_H
     tests["outdoor_temp_c"] = fahrenheit_to_celsius(tests["outdoor_temp_f"])
     tests["indoor_temp_c"] = fahrenheit_to_celsius(tests["indoor_temp_f"])
     tests["airflow_m3_per_h"] = tests["airflow_scfm"] * _M3_PER_H_PER_CFM
@@ -79,7 +78,7 @@ def load_lab_tests(steady_only: bool = True) -> pd.DataFrame:
     unit_sizes = (
         tests[is_steady & is_near_nominal_temp]
         .groupby("unit")
-        .agg(nominal_heat_kw=("heat_kw", "max"), full_airflow_m3_per_h=("airflow_m3_per_h", "max"))
+        .agg(nominal_heat_btu_per_h=("heat_btu_per_h", "max"), full_airflow_m3_per_h=("airflow_m3_per_h", "max"))
     )
     tests = tests.join(unit_sizes, on="unit")
     tests["airflow_fraction"] = tests["airflow_m3_per_h"] / tests["full_airflow_m3_per_h"]
@@ -90,7 +89,7 @@ def create_heat_pump(unit_tests: pd.DataFrame, constants: UnitConstants) -> Heat
     """Creates a heat pump with the size of the tested unit and the given constants."""
     unit = unit_tests.iloc[0]
     return HeatPump(
-        nominal_heat_kw=float(unit["nominal_heat_kw"]),
+        nominal_heat_btu_per_h=float(unit["nominal_heat_btu_per_h"]),
         full_airflow_m3_per_h=float(unit["full_airflow_m3_per_h"]),
         min_heat_fraction=_NO_CYCLING_HEAT_FRACTION,
         constants=constants,
@@ -101,7 +100,7 @@ def calibrate_unit(unit_tests: pd.DataFrame, prior_constants: UnitConstants, pri
     """Calibrates a heat pump to the tests of one unit."""
     return create_heat_pump(unit_tests, prior_constants).calibrate_to_tests(
         outdoor_temp_c=unit_tests["outdoor_temp_c"].to_numpy(),
-        heat_kw=unit_tests["heat_kw"].to_numpy(),
+        heat_btu_per_h=unit_tests["heat_btu_per_h"].to_numpy(),
         cop=unit_tests["cop"].to_numpy(),
         indoor_temp_c=unit_tests["indoor_temp_c"].to_numpy(),
         airflow_fraction=unit_tests["airflow_fraction"].to_numpy(),
@@ -123,7 +122,7 @@ def compute_cop_errors(heat_pump: HeatPump, tests: pd.DataFrame) -> np.ndarray:
         the fractional error when small.
     """
     predicted_cop = heat_pump.compute_steady_cop(
-        tests["heat_kw"].to_numpy(),
+        tests["heat_btu_per_h"].to_numpy(),
         tests["outdoor_temp_c"].to_numpy(),
         tests["indoor_temp_c"].to_numpy(),
         tests["airflow_fraction"].to_numpy(),
@@ -153,9 +152,9 @@ def compute_heat_and_power_errors(heat_pump: HeatPump, tests: pd.DataFrame) -> t
             tests["indoor_temp_c"].to_numpy(),
             tests["airflow_fraction"].to_numpy(),
         )
-        measured_heat_kw = tests["heat_kw"].to_numpy()
-        measured_power_kw = measured_heat_kw / tests["cop"].to_numpy()
-        heat_errors[has_speed] = np.log(predicted.heat_kw / measured_heat_kw)
+        measured_heat_btu_per_h = tests["heat_btu_per_h"].to_numpy()
+        measured_power_kw = measured_heat_btu_per_h / (tests["cop"].to_numpy() * BTU_PER_KWH)
+        heat_errors[has_speed] = np.log(predicted.heat_btu_per_h / measured_heat_btu_per_h)
         power_errors[has_speed] = np.log(predicted.power_kw / measured_power_kw)
     return heat_errors, power_errors
 

@@ -31,9 +31,9 @@ import pandas as pd
 from model import calibrate
 from model.cycle import UnitConstants
 from model.heat_pump import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD, HeatPump
+from model.units import BTU_PER_KWH
 from model.validate import extrapolate_line, format_error_table
 
-_BTU_PER_H_PER_KW = 3412.14
 _INDOOR_TEMP_C = 21.1
 
 
@@ -108,10 +108,10 @@ class Product(NamedTuple):
     maker: str
     unit_type: str
     outdoor_model: str
-    heat_kw: np.ndarray
+    heat_btu_per_h: np.ndarray
     cop: np.ndarray
     coldest_temp_f: float
-    coldest_heat_kw: float
+    coldest_heat_btu_per_h: float
 
 
 class CalibrationTask(NamedTuple):
@@ -147,16 +147,16 @@ def load_products(path: str) -> list[Product]:
 def _parse_product(row: tuple) -> Product:
     name = f"{row[_MANUFACTURER_COLUMN]} {row[_BRAND_COLUMN] or ''}".lower()
     maker = next((maker for keyword, maker in _MAKER_BY_KEYWORD.items() if keyword in name), "Other")
-    heat_kw = np.array([_parse_number(row[point.heat_column]) for point in _RATING_POINTS]) / _BTU_PER_H_PER_KW
+    heat_btu_per_h = np.array([_parse_number(row[point.heat_column]) for point in _RATING_POINTS])
     power_kw = np.array([_parse_number(row[point.power_column]) for point in _RATING_POINTS])
     return Product(
         maker=maker,
         unit_type="ducted" if "central" in str(row[_CONFIGURATION_COLUMN]).lower() else "ductless",
         outdoor_model=re.sub(r"[^A-Z0-9]", "", str(row[_OUTDOOR_MODEL_COLUMN]).upper()),
-        heat_kw=heat_kw,
-        cop=heat_kw / power_kw,
+        heat_btu_per_h=heat_btu_per_h,
+        cop=heat_btu_per_h / (power_kw * BTU_PER_KWH),
         coldest_temp_f=_parse_number(row[_COLDEST_TEMP_COLUMN]),
-        coldest_heat_kw=_parse_number(row[_COLDEST_HEAT_COLUMN]) / _BTU_PER_H_PER_KW,
+        coldest_heat_btu_per_h=_parse_number(row[_COLDEST_HEAT_COLUMN]),
     )
 
 
@@ -169,14 +169,14 @@ def _parse_number(value) -> float:
 
 def _is_plausible(product: Product) -> bool:
     """Checks for impossible COPs, and heat outputs in the wrong order."""
-    heat_kw, cop = product.heat_kw, product.cop
+    heat_btu_per_h, cop = product.heat_btu_per_h, product.cop
     rounding = 1.001
     return bool(
         np.all((cop > 0.9) & (cop < 9))
-        and heat_kw[_MIN_47F] <= rounding * heat_kw[_MAX_47F]
-        and heat_kw[_MIN_17F] <= rounding * heat_kw[_MAX_17F]
-        and heat_kw[_MIN_5F] <= rounding * heat_kw[_MAX_5F]
-        and heat_kw[_MAX_5F] <= 1.1 * heat_kw[_MAX_47F]
+        and heat_btu_per_h[_MIN_47F] <= rounding * heat_btu_per_h[_MAX_47F]
+        and heat_btu_per_h[_MIN_17F] <= rounding * heat_btu_per_h[_MAX_17F]
+        and heat_btu_per_h[_MIN_5F] <= rounding * heat_btu_per_h[_MAX_5F]
+        and heat_btu_per_h[_MAX_5F] <= 1.1 * heat_btu_per_h[_MAX_47F]
     )
 
 
@@ -198,14 +198,14 @@ def _remove_duplicate_ratings(products: list[Product]) -> list[Product]:
     """Keeps one of each set of identical ratings, which are rebadged units."""
     product_by_rating = {}
     for product in sorted(products, key=lambda product: product.maker):
-        rating = (*product.heat_kw.round(1), *product.cop.round(1))
+        rating = (*product.heat_btu_per_h.round(1), *product.cop.round(1))
         product_by_rating.setdefault(rating, product)
     return list(product_by_rating.values())
 
 
 def _create_heat_pump(product: Product, constants: UnitConstants = GENERIC_CONSTANTS) -> HeatPump:
     return HeatPump(
-        nominal_heat_kw=product.heat_kw[_MAX_47F],
+        nominal_heat_btu_per_h=product.heat_btu_per_h[_MAX_47F],
         min_heat_fraction=0.01,
         constants=constants,
         shutoff_temp_c=-60.0,
@@ -216,7 +216,7 @@ def _create_heat_pump(product: Product, constants: UnitConstants = GENERIC_CONST
 def _compute_cop_errors(product: Product, constants: UnitConstants) -> np.ndarray:
     """Returns the logarithm of predicted over declared COP at each point."""
     heat_pump = _create_heat_pump(product, constants)
-    predicted_cop = heat_pump.compute_steady_cop(product.heat_kw, _RATING_TEMPS_C, _INDOOR_TEMP_C)
+    predicted_cop = heat_pump.compute_steady_cop(product.heat_btu_per_h, _RATING_TEMPS_C, _INDOOR_TEMP_C)
     return np.log(predicted_cop / product.cop)
 
 
@@ -224,7 +224,7 @@ def _calibrate(task: CalibrationTask, points) -> UnitConstants:
     product = task.product
     heat_pump = _create_heat_pump(product).calibrate_to_tests(
         outdoor_temp_c=_RATING_TEMPS_C[points],
-        heat_kw=product.heat_kw[points],
+        heat_btu_per_h=product.heat_btu_per_h[points],
         cop=product.cop[points],
         indoor_temp_c=_INDOOR_TEMP_C,
         prior_constants=task.prior_constants,
@@ -314,7 +314,7 @@ def _print_variance_shares(products: list[Product]) -> None:
     ductless = [product for product in products if product.unit_type == "ductless"]
     makers = pd.Series([product.maker for product in ductless])
     log_cop = np.log([product.cop for product in ductless])
-    log_heat = np.log([product.heat_kw for product in ductless])
+    log_heat = np.log([product.heat_btu_per_h for product in ductless])
     quantities = {
         f"COP at {point.outdoor_temp_f} F, {point.output}": log_cop[:, index]
         for index, point in enumerate(_RATING_POINTS)
@@ -383,12 +383,12 @@ def _print_max_heat_and_speed(products: list[Product]) -> None:
         speeds = [
             float(
                 _create_heat_pump(product).compute_required_speed(
-                    product.heat_kw[point], _RATING_TEMPS_C[point], _INDOOR_TEMP_C
+                    product.heat_btu_per_h[point], _RATING_TEMPS_C[point], _INDOOR_TEMP_C
                 )
             )
             for product in products
         ]
-        heat_ratios = [product.heat_kw[point] / product.heat_kw[_MAX_47F] for product in products]
+        heat_ratios = [product.heat_btu_per_h[point] / product.heat_btu_per_h[_MAX_47F] for product in products]
         print(f"  {_RATING_TEMPS_F[point]} F: speed", np.percentile(speeds, [10, 50, 90]).round(2), end=", ")
         print("heat", np.percentile(heat_ratios, [10, 50, 90]).round(2))
 
@@ -399,17 +399,19 @@ def _print_cold_max_heat(products: list[Product]) -> None:
     known_temps_c = _RATING_TEMPS_C[known_points]
     errors = []
     for product in products:
-        if not (product.coldest_temp_f < 5 and product.coldest_heat_kw > 0):
+        if not (product.coldest_temp_f < 5 and product.coldest_heat_btu_per_h > 0):
             continue
         outdoor_temp_c = calibrate.fahrenheit_to_celsius(product.coldest_temp_f)
-        known_heats_kw = product.heat_kw[known_points]
-        heat_pump = _create_heat_pump(product).calibrate_max_heat(known_temps_c, known_heats_kw, _INDOOR_TEMP_C)
-        predictions_kw = {
+        known_heats_btu_per_h = product.heat_btu_per_h[known_points]
+        heat_pump = _create_heat_pump(product).calibrate_max_heat(known_temps_c, known_heats_btu_per_h, _INDOOR_TEMP_C)
+        predictions_btu_per_h = {
             "model": float(heat_pump.compute_max_heat(outdoor_temp_c, _INDOOR_TEMP_C)),
-            "constant": known_heats_kw[0],
-            "straight line": extrapolate_line(outdoor_temp_c, known_temps_c, known_heats_kw),
+            "constant": known_heats_btu_per_h[0],
+            "straight line": extrapolate_line(outdoor_temp_c, known_temps_c, known_heats_btu_per_h),
         }
-        errors.append({method: np.log(heat / product.coldest_heat_kw) for method, heat in predictions_kw.items()})
+        errors.append(
+            {method: np.log(heat / product.coldest_heat_btu_per_h) for method, heat in predictions_btu_per_h.items()}
+        )
     print("\nError in declared maximum heat below 5 F")
     print(format_error_table(pd.DataFrame(errors).to_dict("list")))
 

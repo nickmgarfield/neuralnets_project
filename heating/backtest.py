@@ -9,6 +9,8 @@ import pandas as pd
 
 from .data import features, load
 from .model import fit_predict
+from model.units import BTU_PER_KWH
+
 from .physics import cop, load_config
 
 MONTHS = ["2024-12", "2025-01", "2025-02", "2025-03",
@@ -45,13 +47,13 @@ def main():
         print(f"{c:28s}{r2(res.y, res[c]):10.2f}{r2(g.y, g.p):10.2f}{(g.y - g.p).abs().mean():12.1f}{(g.p - g.y).mean():7.1f}")
     print(f"Average day: {g.y.mean():.0f} kWh. 10-90% hourly band holds {((res.y >= res.lo) & (res.y <= res.hi)).mean():.0%} of hours.")
 
-    print("\nImplied whole-house heat loss, UA (kW per C), using the assumed COP curve:")
+    print("\nImplied whole-house heat loss, UA (Btu/h per F), using the assumed COP curve:")
     day = x[x["kwh"].notna()].groupby("date").agg(k=("kwh", "mean"), t=("temp", "mean"), n=("kwh", "size"))
     day = day[(day["n"] >= 23) & (day["t"] < 5)]
     for name, a, b in (("2022-24", "2022-01", "2024-06"), ("2024-26", "2024-07", "2026-03")):
         g = day[a:b]
         slope = np.polyfit((20 - g["t"]) / cop(g["t"], cfg), g["k"], 1)
-        print(f"  {name}: UA {slope[0]:.2f}, everything else {slope[1]:.2f} kW")
+        print(f"  {name}: UA {slope[0] * BTU_PER_KWH / 1.8:.0f}, everything else {slope[1]:.2f} kW of electricity")
 
 
 if __name__ == "__main__":

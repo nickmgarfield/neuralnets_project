@@ -67,7 +67,7 @@ _STYLE = {
 _DOT_STYLE = {"s": 42, "edgecolor": "white", "linewidth": 1}
 _REFERENCE_LINE_STYLE = {"color": _GRAY, "linewidth": 1.5, "linestyle": (0, (6, 4))}
 
-_AIR_CAPACITY_KW_PER_K_PER_M3_PER_H = 0.3353e-3
+_AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H = 1.1441
 
 
 def _save(figure, name: str) -> None:
@@ -87,11 +87,13 @@ def _infer_flow_per_revolution(tests: pd.DataFrame, heat_pump: HeatPump) -> pd.D
         relative to its median at low pressure ratios.
     """
     constants = heat_pump.constants
-    heat_fraction = tests["heat_kw"] / heat_pump.nominal_heat_kw
+    heat_fraction = tests["heat_btu_per_h"] / heat_pump.nominal_heat_btu_per_h
     compressor_work = heat_fraction / tests["cop"] - constants.standby_power
     outdoor_heat = heat_fraction - compressor_work
 
-    air_capacity_rate = _AIR_CAPACITY_KW_PER_K_PER_M3_PER_H * tests["airflow_m3_per_h"] / heat_pump.nominal_heat_kw
+    air_capacity_rate = (
+        _AIR_CAPACITY_BTU_PER_H_PER_K_PER_M3_PER_H * tests["airflow_m3_per_h"] / heat_pump.nominal_heat_btu_per_h
+    )
     conductance = constants.indoor_coil_conductance * np.sqrt(tests["airflow_fraction"])
     effectiveness = 1 - np.exp(-conductance / air_capacity_rate)
     condensing_temp_c = tests["indoor_temp_c"] + heat_fraction / (effectiveness * air_capacity_rate)
@@ -137,23 +139,25 @@ def draw_flow_per_revolution() -> None:
 def draw_heat_predictions(results: pd.DataFrame) -> None:
     """Draws predicted against measured heat output."""
     results = results[results["calibrated_heat"].notna()]
-    measured_kw = results["heat_kw"]
-    predicted_kw = measured_kw * np.exp(results["calibrated_heat"])
-    limits = (0, 17)
-    ticks = range(0, 17, 4)
+    measured_btu_per_h = results["heat_btu_per_h"]
+    predicted_btu_per_h = measured_btu_per_h * np.exp(results["calibrated_heat"])
+    limits = (0, 60_000)
+    ticks = range(0, 60_001, 20_000)
 
     figure, axes = plt.subplots(figsize=(5, 4.6))
     axes.plot(limits, limits, **_REFERENCE_LINE_STYLE)
-    axes.scatter(measured_kw, predicted_kw, color=_BLUE, **_DOT_STYLE)
+    axes.scatter(measured_btu_per_h, predicted_btu_per_h, color=_BLUE, **_DOT_STYLE)
     axes.set(
-        xlabel="Measured heat, kW",
-        ylabel="Predicted heat, kW",
+        xlabel="Measured heat, Btu/h",
+        ylabel="Predicted heat, Btu/h",
         xlim=limits,
         ylim=limits,
         xticks=ticks,
         yticks=ticks,
         aspect="equal",
     )
+    axes.xaxis.set_major_formatter("{x:,.0f}")
+    axes.yaxis.set_major_formatter("{x:,.0f}")
     _save(figure, "heat.png")
 
 
@@ -179,12 +183,16 @@ def draw_error_by_unit(results: pd.DataFrame) -> None:
 
 def draw_operating_map() -> None:
     """Draws COP against outdoor temperature at three loads."""
-    heat_pump = HeatPump(nominal_heat_kw=6.0)
+    heat_pump = HeatPump(nominal_heat_btu_per_h=20_000)
     outdoor_temps_f = np.linspace(-13, 53, 200)
     outdoor_temps_c = calibrate.fahrenheit_to_celsius(outdoor_temps_f)
     figure, axes = plt.subplots(figsize=(7, 4))
-    for load_kw, label, color in ((1.5, "1.5 kW", _BLUE), (3.0, "3 kW", _ORANGE), (np.inf, "Maximum", _AQUA)):
-        axes.plot(outdoor_temps_f, heat_pump.compute_cop(outdoor_temps_c, load_kw), color=color, label=label)
+    for load_btu_per_h, label, color in (
+        (5_000, "5,000 Btu/h", _BLUE),
+        (10_000, "10,000 Btu/h", _ORANGE),
+        (np.inf, "Maximum", _AQUA),
+    ):
+        axes.plot(outdoor_temps_f, heat_pump.compute_cop(outdoor_temps_c, load_btu_per_h), color=color, label=label)
     axes.set(xlabel="Outdoor temperature, °F", ylabel="COP", ylim=(0, None))
     axes.legend(title="Heat delivered", loc="upper left")
     _save(figure, "map.png")
@@ -229,14 +237,14 @@ def draw_boiler_part_load() -> None:
         ("1", _BLUE, "Kept warm (unit 1)"),
         ("10", _ORANGE, "Kept warm, 22 years old (unit 10)"),
     ):
-        unit_tests = tests[(tests["unit"] == unit) & (tests["heat_kw"] > 0)]
-        nominal_heat_kw = unit_tests.loc[unit_tests["mode"] == "steady", "heat_kw"].mean()
-        boiler = validate_boiler.calibrate_boiler(tests[tests["unit"] == unit], nominal_heat_kw)
-        efficiency = boiler.run_at_load(heat_fractions * nominal_heat_kw).efficiency
+        unit_tests = tests[(tests["unit"] == unit) & (tests["heat_btu_per_h"] > 0)]
+        nominal_heat_btu_per_h = unit_tests.loc[unit_tests["mode"] == "steady", "heat_btu_per_h"].mean()
+        boiler = validate_boiler.calibrate_boiler(tests[tests["unit"] == unit], nominal_heat_btu_per_h)
+        efficiency = boiler.run_at_load(heat_fractions * nominal_heat_btu_per_h).efficiency
         axes.plot(100 * heat_fractions, 100 * efficiency, color=color, label=label)
         axes.scatter(
-            100 * unit_tests["heat_kw"] / nominal_heat_kw,
-            100 * unit_tests["heat_kw"] / unit_tests["fuel_kw"],
+            100 * unit_tests["heat_btu_per_h"] / nominal_heat_btu_per_h,
+            100 * unit_tests["heat_btu_per_h"] / unit_tests["fuel_btu_per_h"],
             color=color,
             zorder=3,
             **_DOT_STYLE,
@@ -285,7 +293,7 @@ def draw_boiler_size() -> None:
         (BoilerControl.TANK, _ORANGE, "Water heater or combined tank"),
         (BoilerControl.KEPT_WARM, _BLUE, "Kept warm"),
     ):
-        boiler = OilBoiler.from_inspection(nominal_heat_kw=1.0, combustion_efficiency=0.84, control=control)
+        boiler = OilBoiler.from_inspection(nominal_heat_btu_per_h=1.0, combustion_efficiency=0.84, control=control)
         efficiency = boiler.run_at_load(hours_at_right_size / size_ratios / 8760).efficiency
         axes.plot(size_ratios, 100 * efficiency, color=color, label=label)
     axes.set(
@@ -395,18 +403,19 @@ def draw_stove_thermometer() -> None:
     results = validate_stove.evaluate_surface_tests(validate_stove.load_surface_tests())
     surface_c = np.linspace(100, 270, 100)
     figure, axes = plt.subplots(figsize=(7, 4.2))
-    curve_kw = stove.compute_surface_heat_flux(surface_c, 22) * results["area_m2"].mean()
-    axes.plot(surface_c * 1.8 + 32, curve_kw, color=_BLUE, label="Radiation and convection from 1.9 m²")
+    curve_btu_per_h = stove.compute_surface_heat_flux(surface_c, 22) * results["area_m2"].mean()
+    axes.plot(surface_c * 1.8 + 32, curve_btu_per_h, color=_BLUE, label="Radiation and convection from 1.9 m²")
     axes.scatter(
         results["surface_c"] * 1.8 + 32,
-        results["heat_kw"],
+        results["heat_btu_per_h"],
         color=_ORANGE,
         label="Stove model, from the wood burned",
         zorder=3,
         **_DOT_STYLE,
     )
-    axes.set(xlabel="Average surface temperature, °F", ylabel="Heat output, kW", ylim=(0, None))
+    axes.set(xlabel="Average surface temperature, °F", ylabel="Heat output, Btu/h", ylim=(0, None))
     axes.legend(loc="upper left")
+    axes.yaxis.set_major_formatter("{x:,.0f}")
     _save(figure, "stove_thermometer.png")
 
 
@@ -416,7 +425,7 @@ def draw_stove_griddle() -> None:
     figure, axes = plt.subplots(figsize=(7, 4.2))
     axes.axhspan(300, 500, color=_LIGHT_GRAY, alpha=0.6, linewidth=0)
     axes.text(7.95, 492, "Range reported by an owner", color=_GRAY, ha="right", va="top")
-    for run, color, label in ((1, _ORANGE, "Fast fire, 14.5 kW"), (2, _BLUE, "Slow fire, 3.8 kW")):
+    for run, color, label in ((1, _ORANGE, "Fast fire, 49,400 Btu/h"), (2, _BLUE, "Slow fire, 12,900 Btu/h")):
         rows = temps[temps["run"] == run]
         axes.plot(rows["minutes"] / 60, rows["griddle_f"], color=color, label=label)
     axes.set(xlabel="Hours since loading", ylabel="Griddle temperature, °F", xlim=(0, 8), ylim=(200, 650))
@@ -461,7 +470,7 @@ def draw_condensing() -> None:
     water_temps_f = np.linspace(85, 180, 200)
     figure, axes = plt.subplots(figsize=(7, 4.2))
     for fuel, color, label in ((PROPANE, _ORANGE, "Propane, model"), (NATURAL_GAS, _BLUE, "Natural gas, model")):
-        boiler = CondensingBoiler(25.0, fuel=fuel)
+        boiler = CondensingBoiler(85_000, fuel=fuel)
         efficiency = boiler.compute_steady_efficiency(calibrate.fahrenheit_to_celsius(water_temps_f))
         axes.plot(water_temps_f, 100 * efficiency, color=color, label=label)
     axes.scatter(tests["boiler_temp_f"], 100 * tests["efficiency"], color=_BLUE, s=36, label="Natural gas, measured")

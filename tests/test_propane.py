@@ -7,8 +7,9 @@ from model import validate_ducts
 from model.combustion import NATURAL_GAS, PROPANE, compute_dew_point, compute_flue_loss
 from model.ducts import DuctSystem
 from model.propane import CondensingBoiler, PropaneFurnace
+from model.units import BTU_PER_KWH
 
-FURNACE = PropaneFurnace(nominal_heat_kw=18.0, rated_efficiency=0.95)
+FURNACE = PropaneFurnace(nominal_heat_btu_per_h=60_000, rated_efficiency=0.95)
 
 
 def test_cold_flue_gas_loses_almost_nothing():
@@ -44,37 +45,42 @@ def test_flue_formula_reproduces_field_efficiencies():
 
 def test_boiler_defaults_match_the_fit():
     fitted = validate_ducts.fit_condensing_boiler(validate_ducts.load_condensing_tests())
-    default = CondensingBoiler(25.0)
+    default = CondensingBoiler(85_000)
     assert fitted.approach_k == pytest.approx(default.approach_k, abs=0.1)
     assert fitted.jacket_loss == pytest.approx(default.jacket_loss, abs=0.001)
 
 
 def test_boiler_in_another_home_is_predicted():
-    predicted = validate_ducts.predict_ithaca(CondensingBoiler(25.0, fuel=NATURAL_GAS))
+    predicted = validate_ducts.predict_ithaca(CondensingBoiler(85_000, fuel=NATURAL_GAS))
     assert predicted == pytest.approx(validate_ducts.ITHACA_COMBUSTION_EFFICIENCY, abs=0.015)
 
 
 def test_boiler_prefers_cool_water():
-    assert np.all(np.diff(CondensingBoiler(25.0).run_at_load(5.0, [30.0, 45.0, 60.0, 75.0]).efficiency) < 0)
+    assert np.all(np.diff(CondensingBoiler(85_000).run_at_load(17_000, [30.0, 45.0, 60.0, 75.0]).efficiency) < 0)
 
 
 def test_furnace_energy_balance():
-    point = FURNACE.run_at_load(5.0)
-    assert float(point.fuel_kw) * (0.95 - FURNACE.installed_loss) + float(point.power_kw) == pytest.approx(5.0)
+    point = FURNACE.run_at_load(17_000)
+    assert float(point.fuel_btu_per_h) * (0.95 - FURNACE.installed_loss) + float(
+        point.power_kw
+    ) * BTU_PER_KWH == pytest.approx(17_000)
 
 
 def test_ducts_raise_fuel_use():
     ducts = DuctSystem.from_house(150.0)
-    assert FURNACE.run_at_load(5.0, -5.0, ducts).fuel_kw > 1.15 * FURNACE.run_at_load(5.0, -5.0).fuel_kw
+    assert (
+        FURNACE.run_at_load(17_000, -5.0, ducts).fuel_btu_per_h
+        > 1.15 * FURNACE.run_at_load(17_000, -5.0).fuel_btu_per_h
+    )
 
 
 def test_unmet_load_is_reported():
-    assert float(FURNACE.run_at_load(20.0).unmet_load_kw) == pytest.approx(2.0)
+    assert float(FURNACE.run_at_load(70_000).unmet_load_btu_per_h) == pytest.approx(10_000)
 
 
 def test_no_load_uses_no_fuel():
     point = FURNACE.run_at_load(0.0)
-    assert point.fuel_kw == 0 and point.efficiency == 0
+    assert point.fuel_btu_per_h == 0 and point.efficiency == 0
 
 
 def test_negative_load_is_rejected():

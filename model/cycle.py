@@ -4,7 +4,7 @@ Refrigerant evaporates in the outdoor coil, is compressed, and condenses in the
 indoor coil. Given the heat to deliver, solve_cycle() finds the electricity and
 the compressor displacement that are needed.
 
-Everything is expressed per kW of nominal heat, which is the unit's maximum
+Everything is expressed per unit of nominal heat, which is the unit's maximum
 output at 8.3 C (47 F), so one set of equations covers every size of unit.
 docs/heat-pump-model.md derives the equations and gives the evidence for them.
 """

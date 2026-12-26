@@ -90,7 +90,7 @@ def main(argv=None):
         best = solve(t, sun, hours, cfg, stove_heat(24, i, length, cfg))
     base = hold(t, sun, hours, cfg)
     if best is None or base is None:
-        print("The model can't hold your comfort limits in this weather. Check max_heat_kw and ua_kw_per_c.")
+        print("The model can't hold your comfort limits in this weather. Check max_heat_btu_per_h and ua_btu_per_h_per_f.")
         return
 
     print(f"\n{start.tz_convert(TZ):%A %b %-d, %-I %p} + 24 h   outside {c2f(t.min()):.0f} to {c2f(t.max()):.0f} F")

@@ -27,7 +27,7 @@ def test_energy_is_conserved(stove_type):
     point = WoodStove.from_type(stove_type).run_at_burn_rate(BURN_RATES_KG_H)
     total = point.efficiency + point.chemical_loss + point.latent_loss + point.sensible_loss
     np.testing.assert_allclose(total, 1.0)
-    np.testing.assert_allclose(point.heat_kw, point.efficiency * point.fuel_kw)
+    np.testing.assert_allclose(point.heat_btu_per_h, point.efficiency * point.fuel_btu_per_h)
 
 
 def test_faster_burning_is_cleaner_but_heats_the_flue():
@@ -52,7 +52,8 @@ def test_surface_flux_is_zero_at_room_temperature():
 
 def test_surface_flux_at_500_f():
     # Radiation 0.9 * 5.67e-8 * (533.2^4 - 294.2^4) = 3.74 and convection 1.5 * 239^(4/3) = 2.22 kW/m2.
-    assert float(stove.compute_surface_heat_flux(260.0, 21.0)) == pytest.approx(5.97, abs=0.03)
+    # The sum equals 20,370 Btu/h per m2.
+    assert float(stove.compute_surface_heat_flux(260.0, 21.0)) == pytest.approx(20_370, rel=0.005)
 
 
 def test_zero_burn_rate_is_rejected():
@@ -74,8 +75,8 @@ def test_reported_losses_add_up_to_reported_efficiency(tests):
 
 def test_reported_flue_loss_matches_flow_and_temperature(tests):
     capacity = stove.compute_flue_capacity(tests["burn_rate_kg_h"], tests["flue_flow_g_s"], tests["moisture"])
-    fuel_kw = tests["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_KWH_PER_KG
-    np.testing.assert_allclose(capacity * tests["flue_rise_c"] / fuel_kw, tests["sensible_loss"], atol=0.035)
+    fuel_btu_per_h = tests["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_BTU_PER_KG
+    np.testing.assert_allclose(capacity * tests["flue_rise_c"] / fuel_btu_per_h, tests["sensible_loss"], atol=0.035)
 
 
 @pytest.mark.parametrize("stove_type", StoveType)
@@ -127,5 +128,5 @@ def test_certified_efficiency_from_airflow():
 
 def test_reported_heat_matches_wood_burned():
     runs = validate_stove.load_certification_tests()
-    fuel_kw = runs["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_KWH_PER_KG
-    np.testing.assert_allclose(fuel_kw * runs["efficiency"], runs["heat_kw"], rtol=0.06)
+    fuel_btu_per_h = runs["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_BTU_PER_KG
+    np.testing.assert_allclose(fuel_btu_per_h * runs["efficiency"], runs["heat_btu_per_h"], rtol=0.06)

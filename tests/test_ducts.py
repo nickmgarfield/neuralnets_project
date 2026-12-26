@@ -5,41 +5,42 @@ import pytest
 
 from model import validate_ducts
 from model.ducts import DuctLocation, DuctSystem
+from model.units import BTU_PER_KWH
 
 BASEMENT = DuctSystem.from_house(150.0, DuctLocation.BASEMENT)
 
 
 def test_losses_and_delivery_account_for_all_heat():
-    result = BASEMENT.run(15.0, 1500.0, [-20.0, 0.0, 15.0])
+    result = BASEMENT.run(50_000, 1500.0, [-20.0, 0.0, 15.0])
     total = result.delivery_efficiency + result.leakage_loss + result.conduction_loss + result.return_loss
     np.testing.assert_allclose(total, 1.0)
 
 
 def test_delivery_matches_register_heat():
     system = DuctSystem(30.0, 10.0, supply_leakage=0.1, return_leakage=0.05, insulation_r=4.0)
-    result = system.run(15.0, 1500.0, -5.0)
-    capacity = 1.2 * 1.006 / 3600 * 1500.0
+    result = system.run(50_000, 1500.0, -5.0)
+    capacity = 1.2 * 1.006 / 3600 * BTU_PER_KWH * 1500.0
     duct_space_temp_c = 20.0 - 0.4 * 25.0
-    kept = np.exp(-30.0e-3 / (0.17611 * (system.bare_duct_r + 4.0 * system.insulation_effectiveness)) / capacity)
+    kept = np.exp(-30.0 * 10.7639 * 1.8 / (system.bare_duct_r + 4.0 * system.insulation_effectiveness) / capacity)
     register_temp_c = duct_space_temp_c + kept * (result.supply_temp_c - duct_space_temp_c)
     # Leaked air is replaced at room temperature, so only the air that arrives counts, above room temperature.
-    register_heat_kw = 0.9 * capacity * (register_temp_c - 20.0)
-    assert result.delivery_efficiency == pytest.approx(register_heat_kw / 15.0)
+    register_heat_btu_per_h = 0.9 * capacity * (register_temp_c - 20.0)
+    assert result.delivery_efficiency == pytest.approx(register_heat_btu_per_h / 50_000)
 
 
 def test_perfect_ducts_lose_nothing():
     system = DuctSystem(0.0, 0.0, supply_leakage=0.0, return_leakage=0.0)
-    assert system.run(15.0, 1500.0, -20.0).distribution_efficiency == pytest.approx(1.0)
+    assert system.run(50_000, 1500.0, -20.0).distribution_efficiency == pytest.approx(1.0)
 
 
 def test_ducts_in_heated_space_waste_nothing():
     system = DuctSystem.from_house(150.0, DuctLocation.HEATED_SPACE)
-    assert system.run(15.0, 1500.0, -20.0).distribution_efficiency == pytest.approx(1.0)
+    assert system.run(50_000, 1500.0, -20.0).distribution_efficiency == pytest.approx(1.0)
 
 
 def test_sealing_and_insulation_help():
     improved = DuctSystem.from_house(150.0, DuctLocation.BASEMENT, is_sealed=True, insulation_r=8.0)
-    conditions = (15.0, 1500.0, -5.0)
+    conditions = (50_000, 1500.0, -5.0)
     assert improved.run(*conditions).distribution_efficiency > BASEMENT.run(*conditions).distribution_efficiency
 
 
@@ -48,7 +49,7 @@ def test_low_airflow_wastes_more():
     assert np.all(np.diff(efficiency) < 0)
 
 
-@pytest.mark.parametrize("arguments", [(0.0, 1500.0), (15.0, 0.0)])
+@pytest.mark.parametrize("arguments", [(0.0, 1500.0), (50_000, 0.0)])
 def test_nonpositive_heat_or_airflow_is_rejected(arguments):
     with pytest.raises(ValueError, match="positive"):
         BASEMENT.run(*arguments, outdoor_temp_c=0.0)

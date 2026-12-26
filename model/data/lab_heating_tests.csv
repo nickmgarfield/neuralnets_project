@@ -7,7 +7,7 @@
 # outdoor_temp_f: munk2022 is the nominal test condition. The 12RLS sensor failed, so its values are nominal with the report's
 #   chamber offset removed (6 F at -7 F, falling linearly to 0 at 85 F).
 # speed_hz: as reported (compressor or drive frequency; shoukas2022 rpm / 60). For reference only, not comparable between units.
-unit,source,test,outdoor_temp_f,indoor_temp_f,airflow_scfm,speed_hz,heat_btuh,cop,indoor_fan_w,steady,group,note
+unit,source,test,outdoor_temp_f,indoor_temp_f,airflow_scfm,speed_hz,heat_btu_per_h,cop,indoor_fan_w,steady,group,note
 ORNL-1,munk2022,H01,62.0,70.0,488.0,,11072.0,4.97,,1,ORNL-1:H01,
 ORNL-1,munk2022,H1N,47.0,70.0,845.0,,26537.0,3.4,,1,ORNL-1:H1N,
 ORNL-1,munk2022,H11,47.0,70.0,887.0,,9969.0,4.35,,1,ORNL-1:H11,

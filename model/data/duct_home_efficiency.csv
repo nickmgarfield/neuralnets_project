@@ -1,0 +1,13 @@
+# Heating efficiency of electric furnaces and ducts in manufactured homes in Washington and Idaho, from Tables 5.2 and 6.2 of
+# Davis and others (1996), Ecotope, https://doi.org/10.2172/279656. delivery_pct: heat from the registers over furnace output.
+# system_pct: heat that portable heaters needed to hold the same temperature, over furnace output. Site M08's system
+# efficiency and a repeated test at M07 are left out, because the source estimated the first and altered the ducts for the second.
+site,supply_leakage_pct,delivery_pct,system_pct
+M01,3.1,64,83
+M02,8.3,74,89
+M03,8.8,67,81
+M04,2.1,85,87
+M05,8.9,61,74
+M06,7.2,71,79
+M07,3.9,67,78
+M09,4.9,76,89

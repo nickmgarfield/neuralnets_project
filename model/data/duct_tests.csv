@@ -1,0 +1,40 @@
+# Ducts of 17 homes in Sacramento, California, before and after sealing and added insulation, from Tables 2 and 3 of
+# Jump, Walker and Modera (1996), LBNL-38537, https://doi.org/10.2172/489642. Almost all the ducts were in attics.
+# Leakage is a percentage of the airflow at the fan, measured independently of the losses. Losses and delivery_pct are percentages of the heating or
+# cooling put into the ducts, averaged over about 28 cycles. Blank airflow: not measured again after the work.
+# House 10 before the work: the reported losses and delivery add up to 112%. They add up to 97 to 103% in the other tests.
+house,stage,equipment,floor_area_m2,airflow_m3_per_h,supply_leakage_pct,return_leakage_pct,delivery_pct,leakage_loss_pct,conduction_loss_pct,return_loss_pct
+2,before,air_conditioner,158,2756,24,24,68,24,7,2
+2,after,air_conditioner,158,2639,14,19,78,17,4,1
+3,before,air_conditioner,127,1408,24,44,63,31,12,-6
+3,after,air_conditioner,127,,17,15,68,25,12,-4
+6,before,heat_pump,200,2153,16,22,63,16,10,10
+6,after,heat_pump,200,,10,6,77,10,10,4
+7,before,electric_furnace,93,1129,13,3,71,16,16,-1
+7,after,electric_furnace,93,,3,0,88,1,11,0
+8,before,heat_pump,135,1413,12,5,62,14,18,7
+8,after,heat_pump,135,,8,8,72,9,14,5
+10,before,heat_pump,223,1484,26,26,57,34,12,9
+10,after,heat_pump,223,1468,10,1,74,15,15,-3
+11,before,heat_pump,186,2354,23,11,53,25,12,13
+11,after,heat_pump,186,2324,9,1,69,10,17,5
+12,before,gas_furnace,130,841,19,0,66,23,11,1
+12,after,gas_furnace,130,817,20,6,64,24,12,0
+13,before,heat_pump,132,1972,33,35,53,32,6,9
+13,after,heat_pump,132,1774,3,4,90,4,8,-1
+14,before,gas_furnace,214,2028,21,0,46,23,34,-2
+14,after,gas_furnace,214,1966,5,1,57,6,40,-2
+17,before,air_conditioner,177,1793,5,6,85,1,9,5
+17,after,air_conditioner,177,1716,2,0,87,2,15,-5
+18,before,air_conditioner,167,1471,29,15,46,26,23,4
+18,after,air_conditioner,167,1458,0,6,68,1,30,1
+19,before,air_conditioner,156,1466,13,7,67,11,20,2
+19,after,air_conditioner,156,1583,2,16,69,2,26,2
+21,before,air_conditioner,158,1293,14,16,74,13,15,-3
+21,after,air_conditioner,158,1171,8,16,85,8,10,0
+22,before,air_conditioner,125,1849,7,22,68,6,17,9
+22,after,air_conditioner,125,1582,0,14,85,0,19,-3
+23,before,air_conditioner,114,1691,2,5,75,0,23,1
+23,after,air_conditioner,114,1619,0,3,95,0,6,0
+24,before,air_conditioner,153,1847,6,3,64,5,23,8
+24,after,air_conditioner,153,1813,3,2,71,3,20,7

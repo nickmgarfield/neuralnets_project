@@ -1,0 +1,15 @@
+# Natural gas furnaces tested in Iowa homes and then in a laboratory after 15 to 24 years of use, from Tables 19 to 26 of
+# Brand and others (2015), Improving Gas Furnace Performance, https://doi.org/10.2172/1220425.
+# home_steady_pct: calculated by the source from the flue gas measured in the home. lab_steady_pct: at the standard airflow.
+# lab_as_installed_pct: in the laboratory, at the static pressure of the home. lab_annual_pct: annual efficiency in the laboratory, comparable to the label.
+# design_rise_f: middle of the manufacturer's range. Furnace 9: the source marks the flue temperature as doubtful, and it is impossible for a condensing furnace.
+furnace,type,label_pct,oxygen_pct,flue_temp_f,home_steady_pct,lab_steady_pct,lab_as_installed_pct,lab_annual_pct,home_rise_f,design_rise_f
+1,non_condensing,80.5,9.6,467,76.8,80.4,79.3,81.0,84,45
+2,non_condensing,80.1,11.3,504,73.3,81.4,80.6,82.9,73,55
+3,non_condensing,72.5,13.2,548,67.5,77.2,74.8,73.0,88,85
+4,non_condensing,80.5,12,433,75.1,80.5,77.2,81.3,90,45
+5,non_condensing,80.0,10.8,511,73.7,79.7,79.1,81.1,86,35
+6,non_condensing,80.0,13.3,562,66.5,81.2,80.9,82.5,89,45
+7,condensing,94.4,12.9,144,87.0,93.7,90.9,94.9,53,50
+9,condensing,90.0,12.2,555,88.1,88.6,88.3,91.8,86,65
+10,non_condensing,68.4,11.3,497,73.5,76.3,76.7,69.6,87,55

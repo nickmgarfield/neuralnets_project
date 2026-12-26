@@ -1,0 +1,11 @@
+# Delivery efficiency of basement ducts in two simulation studies, used to calibrate the resistance of the duct walls.
+# ashrae: ASHRAE SP-43 project, as tabulated by Andrews (1994), https://doi.org/10.2172/10108333. Duct areas and airflow are typical values, not from the source.
+# lbnl: Treidler and Modera (1994), Minneapolis, LBL-33962, https://doi.org/10.2172/10129027. Leakage is from its Table 9, for an assumed airflow of 2,400 m3/h.
+# system_pct includes heat recovered from the basement.
+study,floor_area_m2,heat_kw,airflow_m3_per_h,outdoor_temp_c,supply_leakage_pct,return_leakage_pct,insulation_r,delivery_pct,system_pct
+ashrae,150,18,1700,6,10,10,0,60.9,
+ashrae,150,18,1700,6,10,10,5,70.4,
+ashrae,150,18,1700,6,0,0,0,66.8,
+ashrae,150,18,1700,6,0,0,5,77.4,
+lbnl,208,24,2400,0,10,22,0,54,83
+lbnl,208,24,2400,0,2.3,6,5,80,94

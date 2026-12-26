@@ -15,10 +15,23 @@ import pandas as pd
 from CoolProp import CoolProp
 from matplotlib import pyplot as plt
 
-from model import calibrate, makers, refrigerant, stove, validate, validate_boiler, validate_installed, validate_stove
+from model import (
+    calibrate,
+    makers,
+    refrigerant,
+    stove,
+    validate,
+    validate_boiler,
+    validate_ducts,
+    validate_installed,
+    validate_stove,
+)
 from model.boiler import BoilerControl, OilBoiler
+from model.combustion import NATURAL_GAS, PROPANE
+from model.ducts import DuctLocation, DuctSystem
 from model.heat_pump import HeatPump
 from model.installed import SystemType
+from model.propane import CondensingBoiler
 from model.stove import StoveType, WoodStove
 
 _FIGURES_DIR = pathlib.Path(__file__).parent / "figures"
@@ -411,6 +424,52 @@ def draw_stove_griddle() -> None:
     _save(figure, "stove_griddle.png")
 
 
+def draw_duct_homes() -> None:
+    """Draws predicted against measured delivery efficiency of ducts in homes."""
+    results = validate_ducts.evaluate_duct_tests(validate_ducts.load_duct_tests())
+    figure, axes = plt.subplots(figsize=(5.2, 4.8))
+    axes.plot([30, 100], [30, 100], color=_GRAY, linewidth=1)
+    for stage, color, label in (("before", _ORANGE, "As found"), ("after", _BLUE, "Sealed and insulated")):
+        rows = results[results["stage"] == stage]
+        axes.scatter(rows["delivery_pct"], rows["predicted_pct"], color=color, s=36, label=label)
+    axes.set(
+        xlabel="Measured heat or cooling delivered, %", ylabel="Predicted, %", xlim=(40, 100), ylim=(40, 100), aspect=1
+    )
+    axes.legend(loc="lower right")
+    _save(figure, "duct_homes.png")
+
+
+def draw_duct_airflow() -> None:
+    """Draws distribution efficiency as a variable-speed heat pump slows down."""
+    flow_fractions = np.linspace(0.3, 1.0, 50)
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    for is_sealed, insulation_r, color, label in (
+        (True, 8.0, _BLUE, "Sealed, R-8 insulation"),
+        (False, 0.0, _ORANGE, "Bare, unsealed"),
+    ):
+        system = DuctSystem.from_house(150.0, DuctLocation.BASEMENT, is_sealed, insulation_r)
+        efficiency = validate_ducts.compute_low_airflow_losses(system, flow_fractions)
+        axes.plot(100 * flow_fractions, 100 * efficiency, color=color, label=label)
+    axes.set(xlabel="Heat and airflow, % of full", ylabel="Heat that benefits the house, %", ylim=(50, 100))
+    axes.legend(loc="lower right")
+    _save(figure, "duct_airflow.png")
+
+
+def draw_condensing() -> None:
+    """Draws the efficiency of a condensing boiler against water temperature for two fuels."""
+    tests = validate_ducts.load_condensing_tests()
+    water_temps_f = np.linspace(85, 180, 200)
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    for fuel, color, label in ((PROPANE, _ORANGE, "Propane, model"), (NATURAL_GAS, _BLUE, "Natural gas, model")):
+        boiler = CondensingBoiler(25.0, fuel=fuel)
+        efficiency = boiler.compute_steady_efficiency(calibrate.fahrenheit_to_celsius(water_temps_f))
+        axes.plot(water_temps_f, 100 * efficiency, color=color, label=label)
+    axes.scatter(tests["boiler_temp_f"], 100 * tests["efficiency"], color=_BLUE, s=36, label="Natural gas, measured")
+    axes.set(xlabel="Water temperature, °F", ylabel="Steady efficiency, %", ylim=(84, 98))
+    axes.legend(loc="upper right")
+    _save(figure, "condensing_water.png")
+
+
 def main() -> None:
     """Draws all the figures."""
     matplotlib.use("Agg")
@@ -431,6 +490,9 @@ def main() -> None:
     draw_stove_losses()
     draw_stove_thermometer()
     draw_stove_griddle()
+    draw_duct_homes()
+    draw_duct_airflow()
+    draw_condensing()
     if len(sys.argv) > 1:
         draw_brands(sys.argv[1])
 

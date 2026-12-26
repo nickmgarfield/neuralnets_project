@@ -1,0 +1,15 @@
+# Heat and electricity of eleven ducted homes over one winter, by operating mode. Written by
+# model/extract_field_data.py. The auxiliary column is resistance heat, which heat_kwh excludes. Heat drawn
+# from the house to melt frost (defrost_heat_kwh) has been subtracted from heat_kwh.
+unit,heat_kwh,heating_power_kwh,defrost_power_kwh,off_power_kwh,defrost_heat_kwh,auxiliary_kwh
+NREL_01,11844,4768,42,53,95,606
+NREL_02,9266,3560,64,282,78,3802
+NREL_04,8909,3096,25,6,20,759
+NREL_05,9894,3916,54,83,282,1970
+NREL_06,8114,4917,192,132,4,1133
+NREL_07,9412,5873,481,143,405,2186
+NREL_08,18883,6130,3,70,2,5610
+NREL_10,10114,3802,24,156,36,577
+NREL_11,5547,2801,5,128,12,2131
+NREL_12,5796,2424,15,136,58,941
+NREL_13,10841,5649,18,40,15,48

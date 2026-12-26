@@ -1,4 +1,4 @@
-"""Draws the figures in heat-pump-model.md and oil-boiler-model.md.
+"""Draws the figures in heat-pump-model.md, oil-boiler-model.md and installed-heat-pumps.md.
 
 Usage: python -m docs.make_figures [path/to/neep.xlsx]
 
@@ -15,9 +15,10 @@ import pandas as pd
 from CoolProp import CoolProp
 from matplotlib import pyplot as plt
 
-from model import calibrate, makers, refrigerant, validate, validate_boiler
+from model import calibrate, makers, refrigerant, validate, validate_boiler, validate_installed
 from model.boiler import BoilerControl, OilBoiler
 from model.heat_pump import HeatPump
+from model.installed import SystemType
 
 _FIGURES_DIR = pathlib.Path(__file__).parent / "figures"
 
@@ -283,6 +284,70 @@ def draw_boiler_size() -> None:
     _save(figure, "boiler_size.png")
 
 
+def draw_field_factors(summary: pd.DataFrame) -> None:
+    """Draws the field factor of every unit by type of system."""
+    system_types = {
+        SystemType.DUCTED: "Ducted",
+        SystemType.DUCTLESS_MULTI_ZONE: "Ductless, multi-zone",
+        SystemType.DUCTLESS_SINGLE_ZONE: "Ductless, single-zone",
+    }
+    random = np.random.default_rng(0)
+    figure, axes = plt.subplots(figsize=(7, 3.6))
+    for position, system_type in enumerate(system_types):
+        units = summary[summary["system_type"] == system_type.value]
+        for study, color, label in (
+            ("cadmus", _BLUE, "Massachusetts, New York"),
+            ("nrel", _ORANGE, "Washington, Montana"),
+        ):
+            factors = units.loc[units["study"] == study, "seasonal_factor"]
+            offsets = random.uniform(-0.2, 0.2, len(factors))
+            axes.scatter(100 * factors, position + offsets, color=color, label=label, zorder=3, **_DOT_STYLE)
+        median = 100 * units["seasonal_factor"].median()
+        axes.vlines(median, position - 0.33, position + 0.33, color=_DARK_GRAY, linewidth=2, zorder=4)
+        axes.text(median, position + 0.36, f"median {median:.0f}%", ha="center", color=_DARK_GRAY, fontsize=9)
+    axes.axvline(100, **_REFERENCE_LINE_STYLE)
+    axes.set_yticks(range(len(system_types)), system_types.values())
+    axes.grid(axis="y", visible=False)
+    axes.set(xlabel="COP in the home, % of laboratory model", xlim=(20, 170), ylim=(-0.5, 2.7))
+    handles, labels = axes.get_legend_handles_labels()
+    unique = dict(zip(labels, handles, strict=True))
+    axes.legend(unique.values(), unique.keys(), loc="upper left", bbox_to_anchor=(0, -0.15), ncols=2)
+    _save(figure, "installed_factor.png")
+
+
+def draw_maine_curve() -> None:
+    """Draws metered, laboratory and installed COP of the Maine units against outdoor temperature."""
+    maine = validate_installed.evaluate_maine()
+    temp_f = maine["outdoor_temp_f"]
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    axes.plot(temp_f, maine["laboratory_cop"], color=_ORANGE, label="Laboratory model")
+    axes.plot(temp_f, maine["installed_cop"], color=_BLUE, label="Installed model")
+    axes.scatter(temp_f, maine["cop"], color=_DARK_GRAY, label="Metered, 160 heat pumps", zorder=3, **_DOT_STYLE)
+    axes.set(xlabel="Outdoor temperature, °F", ylabel="COP", ylim=(0, 6))
+    axes.legend(loc="lower right")
+    _save(figure, "installed_maine.png")
+
+
+def draw_losses(summary: pd.DataFrame) -> None:
+    """Draws the COP of each ducted home with and without its losses."""
+    steps = validate_installed.split_shortfall(summary).sort_values("with_auxiliary")
+    positions = np.arange(len(steps))
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    axes.hlines(positions, steps["with_auxiliary"], steps["laboratory"], color=_LIGHT_GRAY, linewidth=3)
+    for column, color, label in (
+        ("laboratory", _ORANGE, "Laboratory model"),
+        ("heating", _AQUA, "Measured while heating"),
+        ("with_standby", _BLUE, "With defrost and standby"),
+        ("with_auxiliary", _DARK_GRAY, "With resistance heat"),
+    ):
+        axes.scatter(steps[column], positions, color=color, label=label, zorder=3, **_DOT_STYLE)
+    axes.set_yticks(positions, [f"Home {int(unit[-2:])}" for unit in steps.index])
+    axes.grid(axis="y", visible=False)
+    axes.set(xlabel="Seasonal COP", xlim=(1, 4))
+    axes.legend(loc="upper left", bbox_to_anchor=(0, -0.13), ncols=2)
+    _save(figure, "installed_losses.png")
+
+
 def main() -> None:
     """Draws all the figures."""
     matplotlib.use("Agg")
@@ -296,6 +361,10 @@ def main() -> None:
     draw_boiler_part_load()
     draw_boiler_label_gap()
     draw_boiler_size()
+    _, field_summary = validate_installed.run_field_comparison()
+    draw_field_factors(field_summary)
+    draw_maine_curve()
+    draw_losses(field_summary)
     if len(sys.argv) > 1:
         draw_brands(sys.argv[1])
 

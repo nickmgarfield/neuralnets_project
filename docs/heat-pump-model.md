@@ -143,7 +143,7 @@ Maximum output varies even more widely than COP. At 5 °F, the middle 80% of the
 
 ### Limits of the model
 
-The model describes a clean, correctly installed unit in steady operation, and a real installation departs from this. Seven monitored homes averaged seasonal COPs of 1.1 to 2.3 [8], well below laboratory values. The authors of that study attribute the shortfall to low airflow, poor siting of the outdoor unit, and recovery from thermostat setbacks.
+The model describes a clean, correctly installed unit in steady operation, and a real installation departs from this. Seven monitored homes averaged seasonal COPs of 1.1 to 2.3 [8], well below laboratory values. The authors of that study attribute the shortfall to low airflow, poor siting of the outdoor unit, and recovery from thermostat setbacks. A [companion paper](installed-heat-pumps.md) measures this shortfall in 44 more homes.
 
 Frost and cycling are represented only roughly. Near freezing, the model reduces COP by a fixed 5%, but in tests the change ranged from a 13% loss to a 14% gain. Humidity probably accounts for some of that range and is not an input. When the load is below the unit's minimum output, the compressor cycles on and off, and our estimate of the resulting loss rests on two measurements.
 
@@ -155,7 +155,7 @@ A steady-state cycle model with six constants predicts the heat output of a vari
 
 An engineer who uses the model should therefore supply two things. The first is COP for the exact product, preferably measured in a laboratory. Three such measurements were enough to bring the median error to 3%, whereas three manufacturer-declared ratings barely improved on the typical unit. The second is maximum output at the coldest temperatures on the data sheet, because it varies too much between products to assume.
 
-With that information, the model turns a few rated points into a complete map of performance, which can support equipment sizing, cost estimates and the scheduling of backup heat. The next step is to test it against metered homes, where the gap between laboratory and installed performance can be measured directly.
+With that information, the model turns a few rated points into a complete map of performance, which can support equipment sizing, cost estimates and the scheduling of backup heat. For a unit installed in a home, the result should then be corrected as described in the [companion paper](installed-heat-pumps.md).
 
 ## Code and data
 

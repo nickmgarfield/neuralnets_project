@@ -397,18 +397,18 @@ def draw_stove_thermometer() -> None:
     _save(figure, "stove_thermometer.png")
 
 
-def draw_stove_evening() -> None:
-    """Draws the surface temperature of the example stove over an evening."""
-    area_m2 = validate_stove.scale_example_area(validate_stove.load_surface_tests())
+def draw_stove_griddle() -> None:
+    """Draws the griddle temperature of the certified stove during a fast and a slow fire."""
+    temps = validate_stove.load_certification_temps()
     figure, axes = plt.subplots(figsize=(7, 4.2))
     axes.axhspan(300, 500, color=_LIGHT_GRAY, alpha=0.6, linewidth=0)
-    axes.text(11.9, 490, "Range reported by an owner", color=_GRAY, ha="right", va="top")
-    for piece_mass_lb, color in ((4, _ORANGE), (2, _BLUE)):
-        fire = validate_stove.simulate_example(piece_mass_lb, (area_m2 + validate_stove.EXAMPLE_OUTSIDE_AREA_M2) / 2)
-        axes.plot(fire.time_h, fire.surface_temp_c * 1.8 + 32, color=color, label=f"{piece_mass_lb} lb pieces")
-    axes.set(xlabel="Hours since lighting", ylabel="Surface temperature, °F", xlim=(0, 12), ylim=(0, None))
+    axes.text(7.95, 492, "Range reported by an owner", color=_GRAY, ha="right", va="top")
+    for run, color, label in ((1, _ORANGE, "Fast fire, 14.5 kW"), (2, _BLUE, "Slow fire, 3.8 kW")):
+        rows = temps[temps["run"] == run]
+        axes.plot(rows["minutes"] / 60, rows["griddle_f"], color=color, label=label)
+    axes.set(xlabel="Hours since loading", ylabel="Griddle temperature, °F", xlim=(0, 8), ylim=(200, 650))
     axes.legend(loc="upper right")
-    _save(figure, "stove_evening.png")
+    _save(figure, "stove_griddle.png")
 
 
 def main() -> None:
@@ -430,7 +430,7 @@ def main() -> None:
     draw_losses(field_summary)
     draw_stove_losses()
     draw_stove_thermometer()
-    draw_stove_evening()
+    draw_stove_griddle()
     if len(sys.argv) > 1:
         draw_brands(sys.argv[1])
 

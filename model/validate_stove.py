@@ -13,7 +13,7 @@ from scipy import optimize
 from model import calibrate, stove
 from model.stove import StoveType, WoodStove
 
-_KG_PER_LB = 0.45359237
+_KW_PER_BTU_PER_H = 0.29307107e-3
 _SURFACE_COLUMNS = ["top_f", "left_f", "right_f"]
 
 TYPE_BY_STOVE = {
@@ -136,10 +136,55 @@ def evaluate_surface_tests(tests: pd.DataFrame) -> pd.DataFrame:
     return results
 
 
-def fit_burn_shape(tests: pd.DataFrame) -> np.ndarray:
-    """Computes the exponent of the burning curve that matches the wood burned in the first 30 minutes."""
-    remaining = 1 - tests["burned_30min_lb"] / tests["load_lb"]
-    return (np.log(remaining) / np.log(1 - 30 / tests["duration_min"])).to_numpy()
+def load_certification_tests() -> pd.DataFrame:
+    """Loads the test runs of a stove's certification report, with efficiencies and moisture as fractions."""
+    runs = pd.read_csv(calibrate.DATA_DIR / "stove_certification.csv", comment="#").set_index("run")
+    runs["moisture"] = runs["moisture_wet_pct"] / 100
+    runs["efficiency"] = runs["efficiency_pct"] / 100
+    runs["heat_kw"] = runs["heat_btuh"] * _KW_PER_BTU_PER_H
+    return runs
+
+
+def load_certification_temps() -> pd.DataFrame:
+    """Loads the surface temperatures during the certification runs."""
+    return pd.read_csv(calibrate.DATA_DIR / "stove_certification_temps.csv", comment="#")
+
+
+def create_certified_stove(runs: pd.DataFrame) -> WoodStove:
+    """Creates the certified stove from its airflow and combustion efficiency."""
+    return WoodStove.from_certification(
+        runs["burn_rate_kg_h"], runs["air_fuel_ratio"], runs["combustion_efficiency_pct"] / 100
+    )
+
+
+def evaluate_certification(runs: pd.DataFrame) -> pd.DataFrame:
+    """Predicts the certified efficiency of each run.
+
+    Returns:
+        The measured efficiency, and predictions from the stove's own airflow and combustion efficiency ("report") and
+        from the constants of its type ("type"), in percent.
+    """
+    results = runs[["burn_rate_kg_h", "efficiency_pct"]].copy()
+    results["report"] = 100 * predict_efficiency(create_certified_stove(runs), runs)
+    results["type"] = 100 * predict_efficiency(WoodStove.from_type(StoveType.NONCATALYTIC), runs)
+    return results
+
+
+def evaluate_certified_surface(runs: pd.DataFrame, temps: pd.DataFrame) -> pd.DataFrame:
+    """Compares surface temperature with heat output in the certification runs.
+
+    Returns:
+        One row per run. The area is the reported heat over the flux at the average surface temperature.
+    """
+    groups = temps.groupby("run")
+    fluxes = stove.compute_surface_heat_flux(
+        calibrate.fahrenheit_to_celsius(temps["surface_f"]), calibrate.fahrenheit_to_celsius(temps["room_f"])
+    )
+    results = groups[["griddle_f", "surface_f"]].mean()
+    results["share_300_to_500_f"] = temps["griddle_f"].between(300, 500).groupby(temps["run"]).mean()
+    results["heat_kw"] = runs["heat_kw"]
+    results["area_m2"] = results["heat_kw"] / pd.Series(fluxes, index=temps.index).groupby(temps["run"]).mean()
+    return results
 
 
 def evaluate_homes(wood_moisture: float = 0.18) -> pd.DataFrame:
@@ -162,58 +207,6 @@ HOME_STOVE_SHARES = {
     "conventional": {StoveType.CONVENTIONAL: 1.0},
     "certified": {StoveType.NONCATALYTIC: 0.6, StoveType.CATALYTIC: 0.4},
 }
-
-
-# Example stove: cast iron, 1.8 cubic foot firebox and 390 lb according to its brochure, with the efficiency (higher
-# heating value) that its manufacturer reports.
-EXAMPLE_FIREBOX_FT3 = 1.8
-EXAMPLE_MASS_KG = 390 * _KG_PER_LB
-EXAMPLE_RATED_EFFICIENCY = 0.769
-EXAMPLE_OUTSIDE_AREA_M2 = 1.6  # From its outside dimensions, 23 x 26 x 26 in, less the legs.
-EXAMPLE_LOAD_INTERVAL_H = 1.5
-EXAMPLE_PIECES_PER_LOAD = 3
-EXAMPLE_MOISTURE = 0.20
-_SURFACE_TEST_FIREBOX_FT3 = 3.4
-
-
-def simulate_example(piece_mass_lb: float, surface_area_m2: float, loads: int = 4) -> stove.Fire:
-    """Simulates an evening fire in the example stove."""
-    rated_stove = WoodStove.from_type(StoveType.NONCATALYTIC).match_rating(EXAMPLE_RATED_EFFICIENCY)
-    load_masses_kg = [EXAMPLE_PIECES_PER_LOAD * piece_mass_lb * _KG_PER_LB] * loads
-    body = stove.StoveBody(EXAMPLE_MASS_KG, surface_area_m2)
-    return stove.simulate_fire(rated_stove, body, load_masses_kg, EXAMPLE_LOAD_INTERVAL_H, EXAMPLE_MOISTURE)
-
-
-def scale_example_area(surface_tests: pd.DataFrame) -> float:
-    """Scales the surface area of the tested stove to the firebox of the example stove."""
-    area_m2 = evaluate_surface_tests(surface_tests)["area_m2"].mean()
-    return float(area_m2 * (EXAMPLE_FIREBOX_FT3 / _SURFACE_TEST_FIREBOX_FT3) ** (2 / 3))
-
-
-def evaluate_example(surface_tests: pd.DataFrame) -> pd.DataFrame:
-    """Simulates the example stove with wood pieces of several weights.
-
-    Returns:
-        One row per area and piece weight, with the heat output and the range of surface temperature over the last two
-        loads, when the fire repeats itself, and the heat delivered over the whole evening.
-    """
-    rows = []
-    for area_m2 in (scale_example_area(surface_tests), EXAMPLE_OUTSIDE_AREA_M2):
-        for piece_mass_lb in (2, 3, 4):
-            fire = simulate_example(piece_mass_lb, area_m2)
-            repeating = (fire.time_h >= 2 * EXAMPLE_LOAD_INTERVAL_H) & (fire.time_h < 4 * EXAMPLE_LOAD_INTERVAL_H)
-            surface_f = fire.surface_temp_c[repeating] * 1.8 + 32
-            rows.append(
-                {
-                    "area_m2": area_m2,
-                    "piece_lb": piece_mass_lb,
-                    "low_f": surface_f.min(),
-                    "high_f": surface_f.max(),
-                    "heat_kw": fire.heat_kw[repeating].mean(),
-                    "evening_kwh": fire.heat_kw.mean() * (fire.time_h[-1] + fire.time_h[1]),
-                }
-            )
-    return pd.DataFrame(rows)
 
 
 def _describe(errors) -> str:
@@ -261,8 +254,6 @@ def main() -> None:
     print(surface[["burn_rate_kg_h", "surface_c", "flue_c", "predicted_flue_c", "heat_kw", "area_m2"]].round(2))
     area_m2 = surface["area_m2"]
     print(f"Surface area: mean {area_m2.mean():.2f} m2, spread {area_m2.std() / area_m2.mean():.0%}")
-    exponents = np.sort(fit_burn_shape(surface))
-    print(f"Burn shape exponent: median {np.median(exponents):.2f}, range {exponents[0]:.1f} to {exponents[-1]:.1f}")
     print("\nHomes")
     print(evaluate_homes().round(3).to_string(index=False))
 
@@ -275,8 +266,15 @@ def main() -> None:
         share: float(noncatalytic.run_at_burn_rate(1.5, share).efficiency) for share in (0.15, 0.2, 0.3, 0.4)
     }
     print("By moisture at 1.5 kg/h:", {share: round(value, 3) for share, value in by_moisture.items()})
-    print("\nExample stove")
-    print(evaluate_example(load_surface_tests()).round(1).to_string(index=False))
+
+    runs = load_certification_tests()
+    print("\nCertified stove, efficiency in percent")
+    print("  " + ", ".join(f"{value:.3f}" for value in dataclasses.astuple(create_certified_stove(runs))))
+    print(evaluate_certification(runs).round(1))
+    certified = create_certified_stove(runs).run_at_burn_rate(burn_rates)
+    print("By burn rate:", dict(zip(burn_rates.tolist(), certified.efficiency.round(3).tolist(), strict=True)))
+    print(evaluate_certified_surface(runs, load_certification_temps()).round(2))
+    print("Weight per piece, lb:", (runs["load_lb"].sum() / runs["pieces"].sum()).round(2))
 
 
 if __name__ == "__main__":

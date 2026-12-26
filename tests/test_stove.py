@@ -6,10 +6,9 @@ import numpy as np
 import pytest
 
 from model import stove, validate_stove
-from model.stove import StoveBody, StoveType, WoodStove
+from model.stove import StoveType, WoodStove
 
 NONCATALYTIC = WoodStove.from_type(StoveType.NONCATALYTIC)
-BODY = StoveBody(mass_kg=177.0, surface_area_m2=1.4)
 BURN_RATES_KG_H = np.array([0.6, 1.0, 2.0, 4.0])
 
 
@@ -56,16 +55,6 @@ def test_surface_flux_at_500_f():
     assert float(stove.compute_surface_heat_flux(260.0, 21.0)) == pytest.approx(5.97, abs=0.03)
 
 
-def test_match_rating_reaches_the_rating():
-    rated = NONCATALYTIC.match_rating(0.75, rated_burn_rates_kg_h=(1.0, 3.0))
-    assert rated.run_at_burn_rate(np.array([1.0, 3.0])).efficiency.mean() == pytest.approx(0.75)
-
-
-def test_impossible_rating_is_rejected():
-    with pytest.raises(ValueError):
-        NONCATALYTIC.match_rating(0.95)
-
-
 def test_zero_burn_rate_is_rejected():
     with pytest.raises(ValueError):
         NONCATALYTIC.run_at_burn_rate(0.0)
@@ -75,22 +64,6 @@ def test_zero_burn_rate_is_rejected():
 def test_invalid_moisture_is_rejected(moisture):
     with pytest.raises(ValueError):
         NONCATALYTIC.run_at_burn_rate(1.0, moisture)
-
-
-def test_fire_delivers_the_heat_of_its_loads():
-    fire = stove.simulate_fire(NONCATALYTIC, BODY, [4.0, 4.0], 1.5, wood_moisture=0.2, cooling_h=48.0)
-    expected_kwh = 2 * 1.5 * float(NONCATALYTIC.run_at_burn_rate(4.0 * 0.8 / 1.5, 0.2).heat_kw)
-    assert fire.heat_kw.sum() / 60 == pytest.approx(expected_kwh, rel=0.01)
-    assert fire.surface_temp_c[-1] == pytest.approx(stove.DEFAULT_ROOM_TEMP_C, abs=2.0)
-
-
-def test_heavier_stove_has_a_steadier_surface():
-    swings = []
-    for mass_kg in (100.0, 300.0):
-        fire = stove.simulate_fire(NONCATALYTIC, StoveBody(mass_kg, 1.4), [3.0] * 5, 1.5)
-        last_load = (fire.time_h >= 6.0) & (fire.time_h < 7.5)
-        swings.append(np.ptp(fire.surface_temp_c[last_load]))
-    assert swings[1] < swings[0]
 
 
 def test_reported_losses_add_up_to_reported_efficiency(tests):
@@ -134,11 +107,25 @@ def test_surface_area_does_not_depend_on_burn_rate(surface_tests):
     assert area_m2.std() / area_m2.mean() < 0.15
 
 
-def test_burn_shape_matches_the_tests(surface_tests):
-    assert np.median(validate_stove.fit_burn_shape(surface_tests)) == pytest.approx(stove.BURN_SHAPE_EXPONENT, abs=0.05)
-
-
 def test_home_factors_match_the_field_data():
     factors = validate_stove.evaluate_homes().set_index("stove_type")["factor"]
     assert factors["conventional"] == pytest.approx(stove.CONVENTIONAL_HOME_FACTOR, abs=0.005)
     assert factors["certified"] == pytest.approx(stove.CERTIFIED_HOME_FACTOR, abs=0.005)
+
+
+def test_certification_reproduces_airflow_and_combustion():
+    stove_from_report = WoodStove.from_certification([1.0, 3.0], [12.0, 8.0], [0.95, 0.93])
+    point = stove_from_report.run_at_burn_rate(np.array([1.0, 3.0]))
+    np.testing.assert_allclose(point.flue_flow_kg_h, [13.0, 27.0])
+    np.testing.assert_allclose(point.chemical_loss, 0.06)
+
+
+def test_certified_efficiency_from_airflow():
+    results = validate_stove.evaluate_certification(validate_stove.load_certification_tests())
+    assert (results["report"] - results["efficiency_pct"]).abs().mean() < 3.5
+
+
+def test_reported_heat_matches_wood_burned():
+    runs = validate_stove.load_certification_tests()
+    fuel_kw = runs["burn_rate_kg_h"] * stove.WOOD_HEATING_VALUE_KWH_PER_KG
+    np.testing.assert_allclose(fuel_kw * runs["efficiency"], runs["heat_kw"], rtol=0.06)

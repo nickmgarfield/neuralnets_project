@@ -9,12 +9,12 @@ Typical usage example:
   stove = WoodStove.from_type(StoveType.NONCATALYTIC)
   stove.run_at_burn_rate(dry_burn_rate_kg_h=1.5, wood_moisture=0.20)
 
-  # Match the efficiency on a stove's label.
-  rated_stove = stove.match_rating(rated_efficiency=0.77)
-
-  # An evening of four loads, each 3 kg of wood including its water.
-  body = StoveBody(mass_kg=177.0, surface_area_m2=1.4)
-  fire = simulate_fire(rated_stove, body, load_masses_kg=[3.0] * 4, load_interval_h=1.5)
+  # A particular stove, from the test runs in its certification report.
+  stove = WoodStove.from_certification(
+      dry_burn_rates_kg_h=[0.82, 0.95, 3.79],
+      air_fuel_ratios=[12.79, 12.63, 6.66],
+      combustion_efficiencies=[0.960, 0.944, 0.938],
+  )
 """
 
 import dataclasses
@@ -47,11 +47,6 @@ _STEFAN_BOLTZMANN_KW_PER_M2_K4 = 5.67e-11
 _CONVECTION_KW_PER_M2_K43 = 1.5e-3  # Natural convection from large surfaces, 1.5 * dT^(4/3) W/m2.
 _KELVIN = 273.15
 
-_CAST_IRON_CAPACITY_KWH_PER_KG_K = 0.46 / 3600
-# Share of a load still unburned = (1 - elapsed share of the burn) ** exponent.
-BURN_SHAPE_EXPONENT = 2.8
-_STEPS_PER_HOUR = 60
-
 
 class StoveType(enum.Enum):
     """How the stove burns its smoke."""
@@ -75,14 +70,6 @@ class StoveOperatingPoint(NamedTuple):
     flue_flow_kg_h: np.ndarray
 
 
-class Fire(NamedTuple):
-    """Course of a fire, from lighting until the stove has cooled."""
-
-    time_h: np.ndarray
-    heat_kw: np.ndarray
-    surface_temp_c: np.ndarray
-
-
 @dataclasses.dataclass(frozen=True)
 class WoodStove:
     """A wood stove burning at a steady rate.
@@ -104,31 +91,28 @@ class WoodStove:
         """Creates a typical stove of the given type."""
         return cls(*STOVE_CONSTANTS[stove_type])
 
-    def match_rating(self, rated_efficiency: float, rated_burn_rates_kg_h: Sequence[float] = (1.0, 3.0)) -> "WoodStove":
-        """Scales the chemical loss so that the average efficiency equals a rating.
+    @classmethod
+    def from_certification(
+        cls,
+        dry_burn_rates_kg_h: Sequence[float],
+        air_fuel_ratios: Sequence[float],
+        combustion_efficiencies: Sequence[float],
+    ) -> "WoodStove":
+        """Creates a stove from its certification report, which US manufacturers must publish.
 
         Args:
-            rated_efficiency: Efficiency on the label, on the higher heating value.
-            rated_burn_rates_kg_h: Dry burn rates that the rating averages.
+            dry_burn_rates_kg_h: Burn rate of each test run. At least two must differ.
+            air_fuel_ratios: Mass of air per mass of dry wood in each run.
+            combustion_efficiencies: Combustion efficiency of each run, on the higher heating value.
 
         Returns:
-            The adjusted stove.
-
-        Raises:
-            ValueError: The stove could not reach the rating even with complete combustion.
+            A stove whose airflow is a straight line through the runs and whose chemical loss is their average.
         """
-        points = self.run_at_burn_rate(np.asarray(rated_burn_rates_kg_h, dtype=float))
-        # Efficiency falls in proportion to the chemical loss, so the scale follows from two averages.
-        transfer_efficiency = points.efficiency / (1 - points.chemical_loss - points.latent_loss)
-        clean_efficiency = np.mean((1 - points.latent_loss) * transfer_efficiency)
-        scale = (clean_efficiency - rated_efficiency) / np.mean(points.chemical_loss * transfer_efficiency)
-        if scale < 0:
-            raise ValueError("The rating exceeds the efficiency of complete combustion.")
-        return dataclasses.replace(
-            self,
-            clean_chemical_loss=self.clean_chemical_loss * scale,
-            smolder_chemical_loss=self.smolder_chemical_loss * scale,
-        )
+        burn_rates = np.asarray(dry_burn_rates_kg_h, dtype=float)
+        flue_gas_kg_per_kg = np.asarray(air_fuel_ratios, dtype=float) + 1  # The wood itself becomes gas.
+        slope, leak = np.polyfit(burn_rates, flue_gas_kg_per_kg * burn_rates / 3.6, 1)
+        chemical_loss = 1 - float(np.mean(combustion_efficiencies))
+        return cls(float(leak), float(slope) * 3.6, chemical_loss, 0.0)
 
     def run_at_burn_rate(
         self, dry_burn_rate_kg_h, wood_moisture: float = 0.18, room_temp_c: float = DEFAULT_ROOM_TEMP_C
@@ -221,62 +205,3 @@ def compute_surface_heat_flux(surface_temp_c, room_temp_c=DEFAULT_ROOM_TEMP_C) -
     room_k = np.asarray(room_temp_c, dtype=float) + _KELVIN
     radiation = _SURFACE_EMISSIVITY * _STEFAN_BOLTZMANN_KW_PER_M2_K4 * (surface_k**4 - room_k**4)
     return radiation + _CONVECTION_KW_PER_M2_K43 * np.maximum(surface_k - room_k, 0.0) ** (4 / 3)
-
-
-@dataclasses.dataclass(frozen=True)
-class StoveBody:
-    """The parts of a stove that store and release heat.
-
-    Attributes:
-        mass_kg: Weight of the stove.
-        surface_area_m2: Hot outside area, without shielded faces.
-    """
-
-    mass_kg: float
-    surface_area_m2: float
-
-
-def simulate_fire(
-    stove: WoodStove,
-    body: StoveBody,
-    load_masses_kg: Sequence[float],
-    load_interval_h: float,
-    wood_moisture: float = 0.18,
-    room_temp_c: float = DEFAULT_ROOM_TEMP_C,
-    cooling_h: float = 6.0,
-) -> Fire:
-    """Simulates a fire that is fed at regular intervals from a cold start.
-
-    Each load burns out in one interval, fastest at first. Its heat warms the stove, which warms the room.
-
-    Args:
-        stove: The stove.
-        body: Its mass and surface.
-        load_masses_kg: Weight of each load, including the water in it.
-        load_interval_h: Time between loads.
-        wood_moisture: Share of the wood's total weight that is water.
-        room_temp_c: Room temperature.
-        cooling_h: Time to simulate after the last load has burned out.
-
-    Returns:
-        The course of the fire at one-minute steps.
-    """
-    steps_per_load = round(load_interval_h * _STEPS_PER_HOUR)
-    remaining = (1 - np.arange(steps_per_load + 1) / steps_per_load) ** BURN_SHAPE_EXPONENT
-    burned_per_step = -np.diff(remaining)
-    fire_heat_kwh = [np.zeros(0)]
-    for load_mass_kg in load_masses_kg:
-        dry_mass_kg = load_mass_kg * (1 - wood_moisture)
-        point = stove.run_at_burn_rate(dry_mass_kg / load_interval_h, wood_moisture, room_temp_c)
-        fire_heat_kwh.append(point.heat_kw * load_interval_h * burned_per_step)
-    fire_heat_kwh = np.concatenate([*fire_heat_kwh, np.zeros(round(cooling_h * _STEPS_PER_HOUR))])
-
-    capacity_kwh_per_k = body.mass_kg * _CAST_IRON_CAPACITY_KWH_PER_KG_K
-    surface_temp_c = np.empty(len(fire_heat_kwh) + 1)
-    surface_temp_c[0] = room_temp_c
-    heat_kw = np.empty(len(fire_heat_kwh))
-    for step, heat_in_kwh in enumerate(fire_heat_kwh):
-        heat_kw[step] = compute_surface_heat_flux(surface_temp_c[step], room_temp_c) * body.surface_area_m2
-        stored_kwh = heat_in_kwh - heat_kw[step] / _STEPS_PER_HOUR
-        surface_temp_c[step + 1] = surface_temp_c[step] + stored_kwh / capacity_kwh_per_k
-    return Fire(np.arange(len(heat_kw)) / _STEPS_PER_HOUR, heat_kw, surface_temp_c[1:])

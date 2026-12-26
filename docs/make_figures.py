@@ -1,4 +1,4 @@
-"""Draws the figures in heat-pump-model.md, oil-boiler-model.md and installed-heat-pumps.md.
+"""Draws the figures in heat-pump-model.md, oil-boiler-model.md, installed-heat-pumps.md and wood-stove-model.md.
 
 Usage: python -m docs.make_figures [path/to/neep.xlsx]
 
@@ -15,10 +15,11 @@ import pandas as pd
 from CoolProp import CoolProp
 from matplotlib import pyplot as plt
 
-from model import calibrate, makers, refrigerant, validate, validate_boiler, validate_installed
+from model import calibrate, makers, refrigerant, stove, validate, validate_boiler, validate_installed, validate_stove
 from model.boiler import BoilerControl, OilBoiler
 from model.heat_pump import HeatPump
 from model.installed import SystemType
+from model.stove import StoveType, WoodStove
 
 _FIGURES_DIR = pathlib.Path(__file__).parent / "figures"
 
@@ -348,6 +349,68 @@ def draw_losses(summary: pd.DataFrame) -> None:
     _save(figure, "installed_losses.png")
 
 
+def draw_stove_losses() -> None:
+    """Draws where the energy in the wood goes at each burn rate."""
+    burn_rate = np.linspace(0.5, 4.0, 200)
+    point = WoodStove.from_type(StoveType.NONCATALYTIC).run_at_burn_rate(burn_rate)
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    parts = (
+        (point.efficiency, _BLUE),
+        (point.latent_loss, _LIGHT_GRAY),
+        (point.sensible_loss, _ORANGE),
+        (point.chemical_loss, _GRAY),
+    )
+    axes.stackplot(
+        burn_rate,
+        *[100 * share for share, _ in parts],
+        colors=[color for _, color in parts],
+        edgecolor="white",
+        linewidth=1.5,
+    )
+    axes.text(2.2, 35, "Heat to the room", color="white", ha="center", fontweight="bold")
+    axes.text(2.2, 74.5, "Water vapor", color=_DARK_GRAY, ha="center", va="center")
+    axes.text(3.4, 85.5, "Hot flue gas", color=_DARK_GRAY, ha="center", va="center")
+    axes.text(0.9, 91, "Unburned smoke", color="white", ha="center", va="center")
+    axes.set(xlabel="Burn rate, kg of dry wood per hour", ylabel="Share of the energy in the wood, %")
+    axes.set(xlim=(0.5, 4), ylim=(0, 100))
+    axes.grid(visible=False)
+    _save(figure, "stove_losses.png")
+
+
+def draw_stove_thermometer() -> None:
+    """Draws the heat output of a tested stove against its surface temperature."""
+    results = validate_stove.evaluate_surface_tests(validate_stove.load_surface_tests())
+    surface_c = np.linspace(100, 270, 100)
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    curve_kw = stove.compute_surface_heat_flux(surface_c, 22) * results["area_m2"].mean()
+    axes.plot(surface_c * 1.8 + 32, curve_kw, color=_BLUE, label="Radiation and convection from 1.9 m²")
+    axes.scatter(
+        results["surface_c"] * 1.8 + 32,
+        results["heat_kw"],
+        color=_ORANGE,
+        label="Stove model, from the wood burned",
+        zorder=3,
+        **_DOT_STYLE,
+    )
+    axes.set(xlabel="Average surface temperature, °F", ylabel="Heat output, kW", ylim=(0, None))
+    axes.legend(loc="upper left")
+    _save(figure, "stove_thermometer.png")
+
+
+def draw_stove_evening() -> None:
+    """Draws the surface temperature of the example stove over an evening."""
+    area_m2 = validate_stove.scale_example_area(validate_stove.load_surface_tests())
+    figure, axes = plt.subplots(figsize=(7, 4.2))
+    axes.axhspan(300, 500, color=_LIGHT_GRAY, alpha=0.6, linewidth=0)
+    axes.text(11.9, 490, "Range reported by an owner", color=_GRAY, ha="right", va="top")
+    for piece_mass_lb, color in ((4, _ORANGE), (2, _BLUE)):
+        fire = validate_stove.simulate_example(piece_mass_lb, (area_m2 + validate_stove.EXAMPLE_OUTSIDE_AREA_M2) / 2)
+        axes.plot(fire.time_h, fire.surface_temp_c * 1.8 + 32, color=color, label=f"{piece_mass_lb} lb pieces")
+    axes.set(xlabel="Hours since lighting", ylabel="Surface temperature, °F", xlim=(0, 12), ylim=(0, None))
+    axes.legend(loc="upper right")
+    _save(figure, "stove_evening.png")
+
+
 def main() -> None:
     """Draws all the figures."""
     matplotlib.use("Agg")
@@ -365,6 +428,9 @@ def main() -> None:
     draw_field_factors(field_summary)
     draw_maine_curve()
     draw_losses(field_summary)
+    draw_stove_losses()
+    draw_stove_thermometer()
+    draw_stove_evening()
     if len(sys.argv) > 1:
         draw_brands(sys.argv[1])
 

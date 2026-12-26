@@ -1,0 +1,7 @@
+# Average efficiency of wood stoves in occupied homes burning cordwood, each monitored for about a week.
+# Source: OMNI Environmental Services (1992), tables 8 and 13, https://www.osti.gov/biblio/10178450
+# Three of the certified stoves were noncatalytic and two catalytic. Moisture was not tabulated by home.
+# Efficiency is calculated from flue temperature, oxygen and emissions where the flue leaves the heated space.
+stove_type,stoves,burn_rate_kg_h,efficiency_pct
+conventional,4,1.48,54.7
+certified,5,1.33,66.8

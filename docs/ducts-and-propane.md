@@ -6,7 +6,7 @@ The efficiency on a furnace label ends where the ducts begin. We modeled the hea
 
 In a house of 1,600 ft² (150 m²) at 25 °F (−4 °C), a 95% propane furnace with bare, unsealed ducts in an unheated basement delivers about 74% of its fuel energy as useful heat. A room heater with the same rating and no ducts delivers about 94%. Sealing the ducts and adding R-8 insulation recovers about half of the difference.
 
-From duct leakage, airflow and floor area, the duct model predicted the heat or cooling delivered in 17 homes with a mean error of 7.1 percentage points. The error is large enough that the model should guide a choice between systems, not a decision about one particular duct. A leakage test is better for that.
+The duct model was tested against two sets of homes. For 22 homes measured in winter, it predicted that 75% of the furnace's heat would benefit the average house, and the measured value was 71%. For 17 individual homes, its mean error in delivered heat or cooling was 7.1 percentage points. The model can therefore compare types of systems, but a leakage test is a better basis for work on a particular set of ducts.
 
 A condensing propane boiler exceeds 90% only when water returns from the house below about 125 °F (52 °C). Baseboards designed for 180 °F (82 °C) water rarely allow it in cold weather.
 
@@ -44,13 +44,15 @@ Two quantities were fitted: the resistance of a bare duct, and the fraction of t
 
 The heat lost up the flue depends on the temperature of the flue gas, its oxygen content and the fuel. We computed it from the composition of the gas. Below the dew point, the gas is assumed to be saturated and the rest of its water to have condensed.
 
-A furnace is described by its label efficiency, which is a seasonal average measured in a laboratory. We subtract 3.8 points for installation, the midpoint of two estimates reported below. The fan uses 510 W per 1,000 cfm (0.30 W per m³/h), the average in field surveys [8], and its electricity also becomes heat.
+A furnace is described by its label efficiency, which is a seasonal average measured in a laboratory. We subtract 3.8 points for installation, the midpoint of two estimates reported below. The fan uses 510 W per 1,000 cfm (0.30 W per m³/h), a typical value from field studies [8], and its electricity also becomes heat.
 
 In a condensing boiler, the returning water cools the flue gas. The model assumes that the gas leaves at a fixed difference from the water temperature. That difference and the heat lost through the cabinet were fitted to six tests of one natural gas boiler [9].
 
 ### Test data
 
 The duct model was tested on 17 California homes, each measured before and after its ducts were sealed and insulated [7]. The study measured airflow, leakage and delivered heat or cooling separately. It did not report the insulation or temperatures of each home, so we assumed typical values, and we treated cooling as the mirror image of heating.
+
+The model was also compared with the average of 22 all-electric homes in the Northwest, tested in winter with most of their ducts in crawlspaces [13]. The outdoor temperature averaged 39 °F (4 °C). The efficiency of the ducts came from a comparison with portable electric heaters, which have no ducts. No result from these homes was used to set the model. The study measured the leakage at a test pressure but did not divide it between supply and return ducts, so we assumed equal shares, and an average pressure at the leaks of half that at the furnace.
 
 The flue gas calculation was compared with field readings from nine natural gas furnaces, which were then removed and tested in a laboratory [10]. The boiler model was compared with one combustion reading from a home in Ithaca, New York [11].
 
@@ -68,13 +70,21 @@ Leakage was the more predictable loss. It carried away about the same percentage
 
 The fit agrees that insulation accomplishes less than its label suggests. The duct systems behaved as though they had 19% of the printed insulation value. Some ducts usually stay bare, such as those inside walls, and insulation does not prevent the loss of heat stored in the metal each time the furnace stops. The low value may also absorb errors in the assumed duct areas.
 
+### Homes in winter
+
+For the average of the 22 winter homes, the model predicted that 59% of the heat would come out of the registers and that 75% would benefit the house. The measured values were 56 and 71%. Other plausible assumptions about the leaks moved the second prediction only between 73 and 77%.
+
+The model understates the benefit of sealing. Sealing the ducts of six of these homes raised the measured efficiency from 69 to 83%, a gain of 14 points. The model predicts about 7 points if the six homes otherwise resembled the average. A few of them also received insulation, which explains some of the difference.
+
+Two more homes in the study had all their ducts inside the heated space. Only 67% of the heat came out of their registers, yet 98% benefited the house.
+
 ### The heat that comes back
 
-In the eight manufactured homes, 71% of the furnace's heat came out of the registers, yet 82.5% benefited the house. The second figure came from a comparison with portable electric heaters, which have no ducts. On average, 39% of the missing heat was recovered. When we predicted each home from the recovery in the other seven, the mean error was 3.7 points.
+In the eight manufactured homes, 71% of the furnace's heat came out of the registers, yet 82.5% benefited the house. On average, 39% of the missing heat was recovered. When we predicted each home from the recovery in the other seven, the mean error was 3.7 points. The 22 winter homes recovered 34%.
 
 Basements return more. A simulation of a Minneapolis house with bare basement ducts found that 54% of the heat came out of the registers and 83% benefited the house [3]. Table 1 gives the model's results by location.
 
-*Table 1. Heat that benefits a 1,600 ft² (150 m²) house, as a percentage of the furnace's output, at 25 °F (−4 °C). Attic ducts are shown only with insulation, because bare ones are rare.*
+*Table 1. Heat that benefits a 1,600 ft² (150 m²) house, as a percentage of the furnace's output, at 25 °F (−4 °C). Uninsulated attic ducts are not shown, because no test covers them.*
 
 | Location of ducts | Bare, unsealed | Sealed | Sealed, R-8 insulation |
 |---|---|---|---|
@@ -111,6 +121,8 @@ The advantage disappears when the equipment condenses. With 5% oxygen, water beg
 
 The model fits the six laboratory tests within 1.3 points. For the boiler in Ithaca, which was not used in the fit, it predicted a combustion efficiency of 88.4% with water at 144 °F (62 °C). The reading was 89%.
 
+Warm water is the usual condition in practice. A study of 11 larger buildings in Minnesota found water entering the condensing boilers far above the 80 °F (27 °C) of the rating test [14]. The study estimated from manufacturers' curves that the boilers averaged 88.4%, compared with a rated 94%.
+
 ### Useful heat from a gallon
 
 A gallon of propane contains 26.8 kWh (91,452 Btu). Table 2 shows how much of it reaches the house.
@@ -130,7 +142,7 @@ The furnace efficiencies count the fan's heat but not its electricity, which add
 
 ### Limits of the model
 
-No test covers a complete system of propane furnace and ducts in a cold climate. The measured duct losses come from California attics and from manufactured homes in the Northwest. The basement results rest on simulations. The model does not count the outdoor air that enters a house when supply and return leaks are unequal, which would raise the losses, or the drafts and uneven temperatures that ducts can cause.
+No test covers a complete system of propane furnace and ducts in a cold climate. The measured duct losses come from California attics and from crawlspaces and insulated floors in the Northwest. The basement results rest on simulations, which we could not check against homes. The model does not count the outdoor air that enters a house when supply and return leaks are unequal, which would raise the losses, or the drafts and uneven temperatures that ducts can cause.
 
 The condensing boiler model rests on one unit and one field reading. It assumes 5% oxygen in the flue gas. A boiler that runs at very low loads or also heats water in a tank will lose more. In two Ithaca homes, complete systems with hot water delivered only 65 and 67% of their energy input [11].
 
@@ -146,7 +158,7 @@ A test of ducts in cold-climate basements, with portable electric heaters as the
 
 ## Code and data
 
-The models are in `model/ducts.py`, `model/propane.py` and `model/combustion.py`. Running `python -m model.validate_ducts` reproduces the results. The data and their sources are in `model/data/duct_tests.csv`, `duct_home_efficiency.csv`, `duct_benchmarks.csv`, `furnace_tests.csv` and `boiler_tests.csv`.
+The models are in `model/ducts.py`, `model/propane.py` and `model/combustion.py`. Running `python -m model.validate_ducts` reproduces the results. The data and their sources are in `model/data/duct_tests.csv`, `duct_cold_homes.csv`, `duct_home_efficiency.csv`, `duct_benchmarks.csv`, `furnace_tests.csv` and `boiler_tests.csv`.
 
 ## References
 
@@ -162,3 +174,5 @@ The models are in `model/ducts.py`, `model/propane.py` and `model/combustion.py`
 10. Brand, L., and others (2015). *Improving gas furnace performance: a field and laboratory study at end of life*. Partnership for Advanced Residential Retrofit. https://doi.org/10.2172/1220425
 11. Arena, L., and Faakye, O. (2013). *Optimizing hydronic system performance in residential applications*. Consortium for Advanced Residential Buildings. https://www.nlr.gov/docs/fy14osti/60200.pdf
 12. Andrews, J. (2002). *Duct retrofit strategy to complement a modulating furnace*. Brookhaven National Laboratory. https://doi.org/10.2172/804678
+13. Palmiter, L., and Francisco, P. (1994). *Measured efficiency of forced-air distribution systems in 24 homes*. Ecotope, ACEEE Summer Study on Energy Efficiency in Buildings. https://www.aceee.org/files/proceedings/1994/data/papers/SS94_Panel3_Paper20.pdf
+14. Landry, R., and others (2016). *Commercial condensing boiler optimization*. Center for Energy and Environment. https://www.mncee.org/sites/default/files/report-files/386675.pdf

@@ -113,6 +113,56 @@ def evaluate_duct_tests(tests: pd.DataFrame) -> pd.DataFrame:
     return results
 
 
+def load_cold_homes() -> pd.DataFrame:
+    """Loads the average results of ducts in homes tested in cold weather."""
+    return pd.read_csv(calibrate.DATA_DIR / "duct_cold_homes.csv", comment="#").set_index("group")
+
+
+def predict_cold_homes(homes: pd.DataFrame, supply_share: float = 0.5, pressure_share: float = 0.5) -> pd.DataFrame:
+    """Predicts the average efficiency of ducts in cold weather. None of these results was used to set the model.
+
+    Args:
+        homes: Average conditions from load_cold_homes.
+        supply_share: Fraction of the leakage that is in the supply ducts, which the source does not report.
+        pressure_share: Average pressure at the leaks, as a fraction of the pressure at the furnace. Also not reported.
+
+    Returns:
+        Delivery and distribution efficiency, in percent.
+    """
+    m3_per_h_per_cfm = 1.699
+
+    def compute_leakage(share, furnace_pressure_pa):
+        leak_pressure_pa = pressure_share * furnace_pressure_pa
+        # Flow through duct leaks varies with about the 0.65 power of pressure.
+        return share * homes["outside_leakage_cfm50"] * (leak_pressure_pa / 50.0) ** 0.65
+
+    supply_leak_cfm = compute_leakage(supply_share, homes["supply_pressure_pa"])
+    return_leak_cfm = compute_leakage(1 - supply_share, homes["return_pressure_pa"])
+    fan_flow_cfm = homes["register_flow_cfm"] + supply_leak_cfm
+    predictions = {}
+    for group, home in homes.iterrows():
+        floor_area_m2 = home["floor_area_ft2"] * 0.0929
+        system = DuctSystem(
+            supply_area_m2=ducts.SUPPLY_AREA_PER_FLOOR_AREA * floor_area_m2,
+            return_area_m2=ducts.RETURN_AREA_PER_FLOOR_AREA * floor_area_m2,
+            supply_leakage=supply_leak_cfm[group] / fan_flow_cfm[group],
+            return_leakage=return_leak_cfm[group] / fan_flow_cfm[group],
+            insulation_r=home["insulation_r"],
+            location=DuctLocation.CRAWLSPACE,
+        )
+        point = system.run(
+            home["heat_kw"],
+            fan_flow_cfm[group] * m3_per_h_per_cfm,
+            calibrate.fahrenheit_to_celsius(home["outdoor_temp_f"]),
+            calibrate.fahrenheit_to_celsius(home["room_temp_f"]),
+        )
+        predictions[group] = {
+            "delivery_pct": 100 * float(point.delivery_efficiency),
+            "system_pct": 100 * float(point.distribution_efficiency),
+        }
+    return pd.DataFrame(predictions).T
+
+
 def evaluate_recovery(homes: pd.DataFrame) -> pd.DataFrame:
     """Predicts each home's system efficiency using the heat recovered in the others.
 
@@ -222,6 +272,13 @@ def main() -> None:
 
     recovery = evaluate_recovery(load_duct_home_efficiency())
     print(f"\nRecovered {recovery['recovered'].mean():.2f}, mean error {recovery['error'].abs().mean():.1f}")
+
+    cold_homes = load_cold_homes()
+    print("\nHomes in cold weather, measured\n", cold_homes[["delivery_pct", "system_pct"]])
+    print("Predicted\n", predict_cold_homes(cold_homes).round(1))
+    for supply_share, pressure_share in ((0.35, 0.35), (0.35, 0.7), (0.65, 0.35), (0.65, 0.7)):
+        predicted = predict_cold_homes(cold_homes, supply_share, pressure_share).loc["all"]
+        print(f"Supply share {supply_share}, pressure share {pressure_share}:", predicted.round(1).to_dict())
 
     furnaces = load_furnace_tests()
     print("\nFurnaces\n", evaluate_furnaces(furnaces).round(1))

@@ -86,3 +86,19 @@ def test_transcribed_averages_match_the_source():
 def test_recovery_default_matches_homes():
     recovery = validate_ducts.evaluate_recovery(validate_ducts.load_duct_home_efficiency())
     assert recovery["recovered"].mean() == pytest.approx(DuctLocation.CRAWLSPACE.value, abs=0.01)
+
+
+@pytest.mark.parametrize("supply_share", [0.35, 0.65])
+@pytest.mark.parametrize("pressure_share", [0.35, 0.7])
+def test_cold_homes_are_predicted_without_fitting(supply_share, pressure_share):
+    homes = validate_ducts.load_cold_homes().loc[["all"]]
+    predicted = validate_ducts.predict_cold_homes(homes, supply_share, pressure_share)
+    errors = predicted - homes[["delivery_pct", "system_pct"]]
+    assert errors.abs().to_numpy().max() < 7
+
+
+def test_benefit_of_sealing_cold_homes_is_not_exaggerated():
+    homes = validate_ducts.load_cold_homes()
+    predicted = validate_ducts.predict_cold_homes(homes)["system_pct"]
+    measured_gain = homes["system_pct"]["after_sealing"] - homes["system_pct"]["before_sealing"]
+    assert 0 < predicted["after_sealing"] - predicted["before_sealing"] < measured_gain

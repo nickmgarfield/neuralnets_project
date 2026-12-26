@@ -1,5 +1,5 @@
 # Manufacturers' ratings of the heat pumps in the NREL homes, from Table 4 of Winkler and Ramaraj (2023),
-# https://www.osti.gov/biblio/1973090. Heat in thousands of Btu/h. Unit 12 has one speed, so it has no minimum. The
+# https://www.osti.gov/biblio/1973090. Heat in thousands of Btu/h. Unit 12 has two stages and no minimum listed. The
 # lower temperature is 5 F, or 7 F for unit 6.
 unit,max_heat_47f_kbtuh,max_heat_5f_kbtuh,min_heat_47f_kbtuh,max_heat_cop_5f,min_heat_cop_47f
 NREL_01,58.5,30.5,16.9,2.2,5.0

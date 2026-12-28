@@ -149,7 +149,7 @@ def scan(
     typical_year = sources.load_typical_year(place)
     heating = (
         None if typical_year is None
-        else compare(examples, typical_year, place.latitude, place.longitude, place.state)
+        else compare(examples, typical_year, place.latitude, place.longitude, place.state, place.county)
         | {"gas_share": construction.compute_gas_share(homes)}
     )  # fmt: skip
 
@@ -220,7 +220,7 @@ def build_page(result: dict | None = None) -> str:
         return "data:text/javascript;base64," + base64.b64encode((folder / "vendor" / name).read_bytes()).decode()
 
     imports = {"three": encode("three.module.min.js"), "orbit-controls": encode("OrbitControls.js")}
-    imports |= {name: encode(f"../{name}.js") for name in ("building", "costs", "photo", "photo-panel")}
+    imports |= {name: encode(f"../{name}.js") for name in ("building", "costs", "resilience", "photo", "photo-panel")}
     page = (folder / "index.html").read_text()
     # Escaping "<" keeps any text in the data from ending the script element.
     data = json.dumps(result).replace("<", "\\u003c")

@@ -8,6 +8,8 @@ import math
 from collections.abc import Callable
 from typing import NamedTuple
 
+import numpy as np
+
 from comparison.demand import Demand
 from model.boiler import BTU_PER_GALLON_OIL, OilBoiler
 from model.combustion import BTU_PER_GALLON_PROPANE, NATURAL_GAS, PROPANE
@@ -32,6 +34,8 @@ _SMALLEST_OIL_BOILER_BTU_PER_H = 85_000.0
 _SMALLEST_GAS_BOILER_BTU_PER_H = 60_000.0
 # ASSUMED: a stove's usual fire, in lb of dry wood per hour.
 _BURN_RATE_LB_PER_H = 3.0
+# Typical rating in the federal study of equipment costs.
+_STOVE_BTU_PER_H = 50_000.0
 
 # The unit on the bill, and the energy in it.
 _FUEL_UNITS = {
@@ -41,6 +45,24 @@ _FUEL_UNITS = {
 }
 
 
+class Plan(NamedTuple):
+    """Equipment chosen for a house.
+
+    Attributes:
+        heater: Model of all the equipment together.
+        size: Description for people.
+        quantity: How much of it there is, in the unit that its price in comparison/installation.py is for.
+        pieces: Pieces of equipment that need service.
+        refrigerant_tons: Heat that heat pumps deliver at 5 F, in tons of 12,000 Btu/h, which sets their refrigerant.
+    """
+
+    heater: Heater
+    size: str
+    quantity: float = 1.0
+    pieces: int = 1
+    refrigerant_tons: float = 0.0
+
+
 def _count_units(demand: Demand, unit: Heater) -> int:
     at_design = float(unit.compute_max_heat(demand.design_temp_f))
     # Below its lowest temperature a heat pump is no help, however many there are.
@@ -48,38 +70,47 @@ def _count_units(demand: Demand, unit: Heater) -> int:
     return max(1, math.ceil(demand.design_heat_btu_per_h / at_design))
 
 
-def _create_ductless(demand: Demand, percentile: float) -> tuple[Heater, str]:
+def _compute_tons(unit: HeatPump) -> float:
+    return float(unit.compute_max_heat(5.0)) / 12_000
+
+
+def _create_ductless(demand: Demand, percentile: float) -> Plan:
     unit = InstalledHeatPump.from_system_type(
         HeatPump(_DUCTLESS_BTU_PER_H), SystemType.DUCTLESS_SINGLE_ZONE, percentile
     )
     count = _count_units(demand, unit)
-    return HeaterGroup(unit, count), f"{count} outdoor {'unit' if count == 1 else 'units'}, each with one indoor unit"
+    size = f"{count} outdoor {'unit' if count == 1 else 'units'}, each with one indoor unit"
+    heater = HeaterGroup(unit, count)
+    return Plan(heater, size, count, count, _compute_tons(HeatPump(_DUCTLESS_BTU_PER_H)) * count)
 
 
-def _create_ducted(demand: Demand, percentile: float) -> tuple[Heater, str]:
+def _create_ducted(demand: Demand, percentile: float) -> Plan:
     count = _count_units(demand, HeatPump(_LARGEST_DUCTED_BTU_PER_H))
     share = demand.design_heat_btu_per_h / count
     fraction = float(HeatPump(1.0).compute_max_heat(max(demand.design_temp_f, 0.0)))
-    unit = InstalledHeatPump.from_system_type(HeatPump(share / fraction), SystemType.DUCTED, percentile)
+    heat_pump = HeatPump(share / fraction)
+    unit = InstalledHeatPump.from_system_type(heat_pump, SystemType.DUCTED, percentile)
     size = f"{count} central {'unit' if count == 1 else 'units'}"
-    return HeaterGroup(unit, count), f"{size}, with ducts inside the heated rooms"
+    tons = _compute_tons(heat_pump) * count
+    return Plan(HeaterGroup(unit, count), f"{size}, with ducts inside the heated rooms", tons, count, tons)
 
 
-def _create_oil_boiler(demand: Demand, _) -> tuple[Heater, str]:
+def _create_oil_boiler(demand: Demand, _) -> Plan:
     size = max(_SMALLEST_OIL_BOILER_BTU_PER_H, _BOILER_MARGIN * demand.design_heat_btu_per_h)
-    return OilBoiler(size), "typical boiler already in the house, kept warm all winter"
+    return Plan(OilBoiler(size), "typical boiler, kept warm all winter")
 
 
 def _create_gas_boiler(fuel) -> Callable:
-    def create(demand: Demand, _) -> tuple[Heater, str]:
+    def create(demand: Demand, _) -> Plan:
         size = max(_SMALLEST_GAS_BOILER_BTU_PER_H, _BOILER_MARGIN * demand.design_heat_btu_per_h)
-        return CondensingBoiler(size, fuel=fuel), "new condensing boiler with ordinary baseboards"
+        return Plan(CondensingBoiler(size, fuel=fuel), "condensing boiler with ordinary baseboards")
 
     return create
 
 
-def _create_baseboards(demand: Demand, _) -> tuple[Heater, str]:
-    return ElectricHeater(2 * demand.design_heat_btu_per_h), "a thermostat in every room"
+def _create_baseboards(demand: Demand, _) -> Plan:
+    heater = ElectricHeater(2 * demand.design_heat_btu_per_h)
+    return Plan(heater, "a thermostat in every room", demand.design_heat_btu_per_h / 1000)
 
 
 class Use(NamedTuple):
@@ -89,15 +120,24 @@ class Use(NamedTuple):
         amounts: Energy in the units on the bill: electricity_kwh, oil_gallon, propane_gallon, gas_therm and wood_cord.
         size: Description of the equipment.
         backup_share: Share of the heat that electric baseboards have to deliver.
+        cold_night_kw: Electric power on a very cold night, baseboards included.
+        quantity: See Plan.
+        pieces: See Plan.
+        refrigerant_tons: See Plan.
     """
 
     amounts: dict[str, float]
     size: str
     backup_share: float = 0.0
+    cold_night_kw: float = 0.0
+    quantity: float = 1.0
+    pieces: int = 1
+    refrigerant_tons: float = 0.0
 
 
 def _run_heater(create: Callable, demand: Demand, percentile: float) -> Use:
-    heater, size = create(demand, percentile)
+    plan = create(demand, percentile)
+    heater = plan.heater
     # A boiler that nobody needs is off, so days without heating do not count.
     is_on = demand.heat_btu_per_h.reshape(-1, 24).sum(axis=1).repeat(24) > 0
     heat, temp_f = demand.heat_btu_per_h[is_on], demand.outdoor_temp_f[is_on]
@@ -107,13 +147,20 @@ def _run_heater(create: Callable, demand: Demand, percentile: float) -> Use:
     if heater.energy_source in _FUEL_UNITS:
         unit, btu = _FUEL_UNITS[heater.energy_source]
         amounts[unit] = float(point.fuel_btu_per_h.sum()) / btu
-    return Use(amounts, size, unmet_btu / max(demand.total_btu, 1.0))
+    night = heater.run_at_load(np.array([demand.design_heat_btu_per_h]), np.array([demand.design_temp_f]))
+    night_kw = float(night.power_kw[0]) + float(night.unmet_load_btu_per_h[0]) / BTU_PER_KWH
+    return Use(
+        amounts, plan.size, unmet_btu / max(demand.total_btu, 1.0), night_kw,
+        plan.quantity, plan.pieces, plan.refrigerant_tons,
+    )  # fmt: skip
 
 
 def _burn_wood(demand: Demand, _) -> Use:
     point = WoodStove.from_type(StoveType.NONCATALYTIC).run_at_burn_rate(_BURN_RATE_LB_PER_H, wood_moisture=0.2)
     efficiency = float(point.efficiency) * CERTIFIED_HOME_FACTOR
-    return Use({"wood_cord": demand.total_btu / efficiency / BTU_PER_CORD}, "if stoves could heat the whole house")
+    count = math.ceil(demand.design_heat_btu_per_h / _STOVE_BTU_PER_H)
+    size = f"{count} {'stove' if count == 1 else 'stoves'}, if the heat could reach every room"
+    return Use({"wood_cord": demand.total_btu / efficiency / BTU_PER_CORD}, size, quantity=count, pieces=count)
 
 
 class System(NamedTuple):

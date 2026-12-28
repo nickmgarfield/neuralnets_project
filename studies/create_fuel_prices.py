@@ -21,7 +21,7 @@ import pandas as pd
 
 from studies import DATA_DIR
 
-_STATES = {
+STATES = {
     "Alabama": "AL", "Alaska": "AK", "Arizona": "AZ", "Arkansas": "AR", "California": "CA", "Colorado": "CO",
     "Connecticut": "CT", "Delaware": "DE", "District of Columbia": "DC", "Florida": "FL", "Georgia": "GA",
     "Hawaii": "HI", "Idaho": "ID", "Illinois": "IL", "Indiana": "IN", "Iowa": "IA", "Kansas": "KS", "Kentucky": "KY",
@@ -33,7 +33,7 @@ _STATES = {
     "Virginia": "VA", "Washington": "WA", "West Virginia": "WV", "Wisconsin": "WI", "Wyoming": "WY",
 }  # fmt: skip
 # The regions of the petroleum surveys, smallest first.
-_REGIONS = {
+REGIONS = {
     "New England": ("PADD 1A", "CT ME MA NH RI VT"),
     "Central Atlantic": ("PADD 1B", "DE DC MD NJ NY PA"),
     "Lower Atlantic": ("PADD 1C", "FL GA NC SC VA WV"),
@@ -45,7 +45,7 @@ _THERMS_PER_THOUSAND_FT3 = 10.36
 _WINTER_MONTHS = (11, 12, 1, 2, 3)
 
 
-def _read_series(path: pathlib.Path) -> pd.DataFrame:
+def read_series(path: pathlib.Path) -> pd.DataFrame:
     """Reads the prices by date. The columns are named by the area alone."""
     table = pd.read_excel(path, sheet_name="Data 1", skiprows=2, index_col=0)
     names = table.columns.str.replace(
@@ -58,7 +58,7 @@ def _find_price(prices: pd.Series, name: str, code: str) -> tuple[float, str]:
     """Finds the price in a state, or else in the smallest region that has one, and the name of that area."""
     if pd.notna(prices.get(name)):
         return prices[name], name
-    for region, (label, codes) in _REGIONS.items():
+    for region, (label, codes) in REGIONS.items():
         columns = [column for column in prices.dropna().index if re.search(rf"{label}\b", column)]
         if code in codes.split() and columns:
             return prices[columns[0]], region
@@ -68,7 +68,7 @@ def _find_price(prices: pd.Series, name: str, code: str) -> tuple[float, str]:
 def main() -> None:
     """Writes the table."""
     folder = pathlib.Path(sys.argv[1])
-    oil, propane, gas = (_read_series(folder / f"{name}.xls") for name in ("oil", "propane", "gas"))
+    oil, propane, gas = (read_series(folder / f"{name}.xls") for name in ("oil", "propane", "gas"))
     electricity = pd.read_excel(folder / "electricity.xlsx", skiprows=3, index_col=0).iloc[:, 0]
     electricity = pd.to_numeric(electricity, errors="coerce")
     # Summer bills are mostly fixed charges, so only the last full winter counts.
@@ -77,7 +77,7 @@ def main() -> None:
     gas_prices = winter[winter.index.month.isin(_WINTER_MONTHS)].mean()
 
     rows = []
-    for name, code in _STATES.items():
+    for name, code in STATES.items():
         oil_price, oil_area = _find_price(oil.iloc[-1], name, code)
         propane_price, propane_area = _find_price(propane.iloc[-1], name, code)
         gas_price = gas_prices.get(name, float("nan")) / _THERMS_PER_THOUSAND_FT3

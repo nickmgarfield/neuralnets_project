@@ -24,7 +24,7 @@
     <button type="button" id="save-page">Save as a page</button>
     <nav role="tablist">
       <button role="tab" id="tab-house" aria-controls="panel-house" aria-selected="true">House</button>
-      <button role="tab" id="tab-costs" aria-controls="panel-costs" aria-selected="false">Heating costs</button>
+      <button role="tab" id="tab-costs" aria-controls="panel-costs" aria-selected="false">Compare heating</button>
       <button role="tab" id="tab-photos" aria-controls="panel-photos" aria-selected="false">Add photos</button>
       <button role="tab" id="tab-steps" aria-controls="panel-steps" aria-selected="false">How it was made</button>
     </nav>
@@ -65,24 +65,39 @@
   <section id="panel-costs" role="tabpanel" aria-labelledby="tab-costs" hidden>
     <p id="costs-missing" hidden>There is no weather file for this county, so a year of heating could not be simulated.</p>
     <div id="costs-content">
-      <h3 id="cost-answer" role="status"></h3>
       <p class="intro" id="cost-heat"></p>
       <form id="cost-form">
         <div id="cost-prices"></div>
         <label>You heat with now<select id="cost-current"></select></label>
+        <label class="check" hidden><span><input type="checkbox" id="cost-replacing"> It needs replacing</span><small>Then its price counts too.</small></label>
         <label class="check"><span><input type="checkbox" id="cost-gas"> Natural gas in my street</span><small id="cost-gas-share"></small></label>
       </form>
-      <h3>Cost of energy per year</h3>
+      <h3>At a glance</h3>
+      <div class="scroll"><table id="cost-glance"></table></div>
+      <div id="cost-views" role="group" aria-label="Compare by">
+        <button type="button" data-view="energy">Energy cost</button>
+        <button type="button" data-view="total">All costs</button>
+        <button type="button" data-view="carbon">Greenhouse gases</button>
+        <button type="button" data-view="resilience">Resilience</button>
+      </div>
+      <p id="cost-answer" role="status"></p>
+      <p class="note">That leaves out the stove, which rarely heats a whole house.</p>
+      <div id="cost-options">
+        <label data-view="carbon">Count electricity as<select id="cost-power"><option value="new">What a new, lasting load adds</option><option value="average">Today's average power plant</option></select></label>
+        <label data-view="carbon">My wood comes from<select id="cost-wood"><option value="mixed">A mixed harvest</option><option value="leftover">Tops, branches and fallen trees</option><option value="chimney">Count all that leaves the chimney</option></select></label>
+        <label data-view="resilience" class="check"><span><input type="checkbox" id="cost-generator"> I have a portable generator (<span id="cost-generator-kw"></span>)</span></label>
+      </div>
+      <h3 id="cost-title"></h3>
       <ul id="cost-rows"></ul>
-      <p class="note">Bars show the middle estimate. The line on each shows the likely range, because we only have odds for the insulation of this house. All systems share that range: if the house loses much heat, every bar is long.</p>
-      <p id="cost-quality" class="intro"></p>
+      <p class="note" id="cost-bars-note">Bars show the middle estimate. The line on each shows the likely range, mostly because we only have odds for the insulation of this house. All systems share that range: if the house loses much heat, every bar is long.</p>
+      <div id="cost-explained" class="intro"></div>
       <h3>What is left out</h3>
       <ul class="intro">
-        <li>Buying and installing the equipment, service visits, and hot water.</li>
-        <li>Prices come from average bills, which include fixed charges. If your utility has a rate for heat pumps, enter what one more kWh costs you.</li>
-        <li>A stove rarely heats a whole house, and it needs tending.</li>
+        <li>Hot water, cooling, and what the house gains in value.</li>
+        <li>Prices of energy come from average bills, which include fixed charges. If your utility has a rate for heat pumps, enter what one more kWh costs you.</li>
+        <li>A stove rarely heats a whole house, and it needs tending. Its smoke also harms health, which none of these numbers show.</li>
       </ul>
-      <details><summary>Where the prices come from</summary><ul id="cost-sources"></ul></details>
+      <details><summary>Where the numbers come from</summary><ul id="cost-sources"></ul></details>
     </div>
   </section>
   <section id="panel-photos" role="tabpanel" aria-labelledby="tab-photos" hidden>

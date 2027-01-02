@@ -1,15 +1,14 @@
-"""Simulates a house and the equipment that heats it, hour by hour.
-
-Each zone of a Building becomes a ZoneSimulation, which runs in OCHRE, the residential model of the National Renewable
-Energy Laboratory. This module shares the heat of the equipment, or of a stove, among them.
+"""Simulates a house and its heaters hour by hour.
 
 Typical usage example:
 
   site = Site.from_weather(hours, latitude=44.32, longitude=-69.8)
-  house = HouseSimulation(building, site, start, end, heaters=[ZoneHeater(HeatPump(24_000), [0])])
+  heat_pump = HeatPump(24_000, HeatPumpSystemType.DUCTLESS_SINGLE_ZONE)
+  house = HouseSimulation(building, site, heaters=[ZoneHeater(heat_pump, zones=[0])])
   result = house.run_hours(setting_f=np.full((1, 24), 68.0))
 
-Zones exchange no heat with each other.
+Each zone runs in OCHRE, the National Renewable Energy Laboratory's residential building model. HouseSimulation divides
+the output of the heaters among the zones. Zones don't exchange heat with each other.
 """
 
 from collections.abc import Sequence
@@ -25,22 +24,22 @@ from birches.house.building import Building
 from birches.house.weather import Site
 from birches.house.zone_simulation import HELD_ROOM_TEMP_F, ZoneSimulation
 
-# Hours that the heat of the season needs to settle in the walls, before a simulation can be trusted.
+# Recommended length of warm_up(), so that the walls reach realistic temperatures before you use the results.
 WARMUP_H = 21 * 24
 
-# Room temperatures at which the most heat of each heater is computed. Interpolating between them is off by about
-# 0.1% and much faster than asking the heater anew in every hour.
+# Heating capacity is computed at these room temperatures and interpolated in between. This is off by about 0.1%, and
+# much faster than calling the heater model every hour.
 _INLET_TEMPS_F = np.arange(40.0, 91.0, 10.0)
 
 
 class HouseResult(NamedTuple):
-    """What happened in the house. Arrays have one column for each hour, and one row for each zone or heater.
+    """Results of a house simulation. Each array has one column per hour, and one row per zone or heater.
 
     Attributes:
-        heat_btu_per_h: Heat that each zone received from the heaters.
-        room_temp_f: Temperature of each zone at the end of each hour.
-        unmet_load_btu_per_h: Heat that the thermostat of each zone asked for in vain.
-        equipment: Performance of the heaters at the heat that each supplied, one row for each heater.
+        heat_btu_per_h: Heat delivered to each zone by the heaters.
+        room_temp_f: Room temperature of each zone at the end of the hour.
+        unmet_load_btu_per_h: Part of each zone's heating load that the heaters could not meet.
+        equipment: Heat output and energy use of each heater.
     """
 
     heat_btu_per_h: np.ndarray
@@ -50,7 +49,7 @@ class HouseResult(NamedTuple):
 
 
 class HouseSimulation:
-    """All zones of a house, heated by equipment that follows the thermostats.
+    """An hourly simulation of a house, with heaters controlled by thermostats.
 
     Attributes:
         index: Start of each hour.
@@ -66,23 +65,23 @@ class HouseSimulation:
         gains_btu_per_h: Numbers | None = None,
         sizes: Numbers | None = None,
     ) -> None:
-        """Creates the house. Every attribute of the building must be known.
+        """Creates the simulation.
 
         Args:
-            building: The house.
-            site: Its weather.
-            start: First hour, or None for that of the weather.
-            end: Last hour, or None for that of the weather.
-            heaters: Heaters, each with the zones it heats. Where several heat the same zone, the first
-                in the list supplies what it can and the next ones the rest, as a heat pump and its backup do. A zone
-                without a heater gets no heat. None delivers all the heat that the thermostats ask for.
+            building: The house. Use fill_with_typical() first if some attributes are unknown.
+            site: The weather.
+            start: First hour to simulate. None starts with the weather.
+            end: Last hour to simulate. None ends with the weather.
+            heaters: The heaters, each with the zones it heats. If several heat the same zone, the first one in the list
+                runs first, and the next one covers what it can't, like the backup for a heat pump. Zones without a
+                heater get no heat. None heats every zone perfectly, which gives you the heating loads.
             gains_btu_per_h: Heat from people and appliances in each zone.
-            sizes: Heat loss of each zone relative to that of its description, such as a value derived from the meter. A
-                zone of twice the size loses, stores and needs twice as much heat.
+            sizes: Scaling factor for the heat loss of each zone, for example to match energy bills. A zone with a
+                factor of 2 loses, stores and needs twice as much heat.
 
         Raises:
-            ValueError: Something about the building is unknown, a heater names a zone that does not exist, or there is
-                not one gain and one size for each zone.
+            ValueError: An attribute of the building is unknown, a heater refers to a zone that doesn't exist, or
+                gains_btu_per_h or sizes doesn't have one value per zone.
         """
         if unknowns := building.list_unknowns():
             raise ValueError("These attributes are unknown: " + "; ".join(unknowns))
@@ -106,14 +105,16 @@ class HouseSimulation:
         self._hour = 0
 
     def warm_up(self, hour_count: int, setting_f: float = HELD_ROOM_TEMP_F) -> None:
-        """Holds all zones at one temperature with as much heat as it takes, without running the heaters.
+        """Runs the house at a constant temperature to bring its walls to realistic temperatures.
+
+        The zones get whatever heat they need, and the heaters stay off.
 
         Args:
-            hour_count (int): Hours to simulate.
+            hour_count (int): Number of hours to run.
             setting_f (float): Temperature of all zones.
 
         Raises:
-            ValueError: The weather has fewer hours left.
+            ValueError: The weather ends before that.
         """
         self._check_hours(hour_count)
         check_finite(setting_f=setting_f)
@@ -125,20 +126,18 @@ class HouseSimulation:
     def run_hours(
         self, setting_f: np.ndarray, stove_btu_per_h: np.ndarray | None = None, radiant_share: float = 0.5
     ) -> HouseResult:
-        """Runs the coming hours.
-
-        Each heater works at the average temperature of its zones during the hour.
+        """Simulates the next hours.
 
         Args:
-            setting_f (np.ndarray): Setting of each thermostat in each hour, one row for each zone.
-            stove_btu_per_h (np.ndarray | None): Heat from the stove in each zone and hour.
-            radiant_share (float): Share of the stove heat that is radiated.
+            setting_f (np.ndarray): Thermostat settings, with one row per zone and one column per hour.
+            stove_btu_per_h (np.ndarray | None): Heat from a wood stove, in the same shape.
+            radiant_share (float): Fraction of the stove's heat given off as radiation.
 
         Returns:
-            HouseResult: Heat, temperatures and equipment performance in each hour.
+            HouseResult: Heat, room temperatures and heater performance for each hour.
 
         Raises:
-            ValueError: There is not one row for each zone, a value is missing, or the weather has fewer hours left.
+            ValueError: An array has the wrong shape or a missing value, or the weather ends before the last hour.
         """
         setting_f = np.asarray(setting_f, dtype=float)
         stove = np.zeros(setting_f.shape) if stove_btu_per_h is None else np.asarray(stove_btu_per_h, dtype=float)
@@ -172,15 +171,15 @@ class HouseSimulation:
                 unmet[:, hour] = wanted
             for i, (_, zones) in enumerate(heaters):
                 missing = unmet[zones, hour]
-                # A heater that keeps up warms its zones to their settings during the hour. One that cannot leaves them
-                # about where they are.
+                # If a heater keeps up, its zones reach their settings during the hour. If not, they stay close to their
+                # current temperature.
                 inlet_temp_f = _average_temp(start_temps_f[zones], missing)
                 if missing.sum() <= np.interp(inlet_temp_f, _INLET_TEMPS_F, max_heats[i][hour]):
                     inlet_temp_f = _average_temp((start_temps_f[zones] + setting_f[zones, hour]) / 2, missing)
                 most = np.interp(inlet_temp_f, _INLET_TEMPS_F, max_heats[i][hour])
                 inlet_temps_f[i, hour] = inlet_temp_f
                 supplied[i, hour] = min(missing.sum(), most)
-                # A heater that serves several zones gives each the same share of what it asks for.
+                # A heater with several zones meets the same fraction of the load in each.
                 unmet[zones, hour] -= missing * min(1.0, most / max(missing.sum(), 1e-9))
             heat[:, hour] = wanted - unmet[:, hour]
             for i, zone in enumerate(self._zones):
@@ -194,13 +193,13 @@ class HouseSimulation:
         return HouseResult(heat, temps_f, unmet, OperatingPoint(*stacked.swapaxes(0, 1)))
 
     def _check_hours(self, hour_count: int) -> None:
-        """Makes sure that the weather lasts long enough, before any zone has moved."""
+        """Checks that there is enough weather left, before changing the state of any zone."""
         left = len(self.index) - self._hour
         if hour_count > left:
             raise ValueError(f"The weather has {left} hours left, but {hour_count} are needed.")
 
 
 def _average_temp(temps_f: np.ndarray, heat_wanted_btu_per_h: np.ndarray) -> float:
-    """Averages the temperatures of the zones that share a heater, each counting as much as the heat it wants."""
+    """Averages the temperatures of a heater's zones, weighted by their heating loads."""
     weights = heat_wanted_btu_per_h if heat_wanted_btu_per_h.sum() > 0 else None
     return float(np.average(temps_f, weights=weights))

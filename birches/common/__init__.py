@@ -1,9 +1,9 @@
-"""Tools that the models share.
+"""Shared utilities.
 
-units           Conversions between units.
-psychrometrics  Water vapor in air and in flue gas.
-arrays          Numbers and arrays, which the models accept alike.
-checks          Errors for impossible values, and warnings for poor calibrations.
-records         Dataclasses from TOML files, and the reverse.
-parallel        Simulations on all processor cores.
+units           Unit conversions.
+psychrometrics  Saturation pressure and dew point of water vapor.
+arrays          Array inputs.
+checks          Input validation and calibration warnings.
+records         Converts dataclasses to and from TOML.
+parallel        Runs simulations on all CPU cores.
 """

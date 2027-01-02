@@ -1,7 +1,7 @@
-"""Furnaces and the ducts that carry their heat. See docs/duct-propane-model.md.
+"""Furnaces, room heaters and ductwork. See docs/duct-propane-model.md.
 
-furnace  Furnace, which is also a room heater if it has no ducts.
-ducts    DuctSystem, and the heat that ducts lose.
+furnace  Furnace, for warm-air furnaces and for room heaters without ducts.
+ducts    DuctSystem, which computes the heat lost by ducts.
 """
 
 from birches.furnace.ducts import DuctLocation, DuctOperatingPoint, DuctSystem

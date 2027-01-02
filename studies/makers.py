@@ -29,7 +29,7 @@ import pandas as pd
 
 from birches.common.units import BTU_PER_KWH
 from birches.heat_pump import HeatPump, HeatPumpConstants
-from birches.heat_pump.laboratory import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD
+from birches.heat_pump.heat_pump import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD
 from studies import calibrate_heat_pump
 from studies.validate_heat_pump import extrapolate_line, format_error_table
 
@@ -204,6 +204,7 @@ def _remove_duplicate_ratings(products: list[Product]) -> list[Product]:
 def _create_heat_pump(product: Product, constants: HeatPumpConstants = GENERIC_CONSTANTS) -> HeatPump:
     return HeatPump(
         nominal_heat_btu_per_h=product.heat_btu_per_h[_MAX_47F],
+        system_type=None,
         min_heat_fraction=0.01,
         constants=constants,
         shutoff_temp_f=-76.0,

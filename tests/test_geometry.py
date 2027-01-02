@@ -6,13 +6,14 @@ import math
 import pytest
 
 from birches import (
+    DoublePane,
     FoundationConstruction,
     FoundationType,
     Opening,
     OpeningType,
+    RatedWindow,
     Side,
     UnlistedWindows,
-    WindowType,
     Zone,
 )
 from birches.house import compute_surface_areas
@@ -24,7 +25,7 @@ ZONE = Zone(
     stories=2,
     ceiling_height_ft=8,
     shared_wall_ft=10,
-    glazing=WindowType.DOUBLE,
+    glazing=DoublePane(),
     foundation=FoundationConstruction(FoundationType.UNHEATED_BASEMENT, floor_height_ft=1, depth_ft=6),
 )
 HEIGHT_FT = 17  # two stories and the floor between them
@@ -44,7 +45,7 @@ def test_surfaces_add_up_to_the_box():
 def test_windows_and_doors_come_out_of_the_walls():
     openings = (
         Opening(OpeningType.WINDOW, 3, 5, count=4, side=Side.SOUTH),
-        Opening(OpeningType.WINDOW, 2, 4, glazing=0.3),
+        Opening(OpeningType.WINDOW, 2, 4, glazing=RatedWindow(0.3)),
         Opening(OpeningType.DOOR, 3, 7),
     )
     bare = compute_surface_areas(ZONE)

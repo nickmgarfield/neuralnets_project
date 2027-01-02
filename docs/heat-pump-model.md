@@ -159,7 +159,7 @@ After that comes maximum output at the coldest temperatures on the data sheet, w
 
 ## Code and data
 
-The equations are in `birches/heat_pump/cycle.py`, the user interface is in `birches/heat_pump/laboratory.py` and the test data are in `data/`. `python -m studies.validate_heat_pump` reproduces the laboratory results, and `python -m studies.makers` reproduces the comparison of brands.
+The equations are in `birches/heat_pump/cycle.py`, the user interface is in `birches/heat_pump/heat_pump.py` and the test data are in `data/`. `python -m studies.validate_heat_pump` reproduces the laboratory results, and `python -m studies.makers` reproduces the comparison of brands.
 
 ## References
 

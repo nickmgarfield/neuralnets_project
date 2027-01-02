@@ -1,10 +1,10 @@
-"""Steady vapor-compression cycle of a heat pump in heating mode.
+"""The vapor-compression cycle of a heat pump in heating mode.
 
-Refrigerant evaporates in the outdoor coil, is compressed, and condenses in the indoor coil. Given the heat to deliver,
-solve_cycle() finds the electricity and the compressor displacement that are needed.
+Refrigerant evaporates in the outdoor coil, gets compressed, and condenses in the indoor coil. Given the heat to
+deliver, solve_cycle() finds the electricity use and the compressor displacement.
 
-Everything is expressed per unit of nominal heat, which is the unit's maximum output at 47 F, so one set of equations
-covers every size of unit. docs/heat-pump-model.md derives the equations and gives the evidence for them.
+All quantities are per unit of nominal heat, the unit's maximum output at 47 F, so the same equations work for a heat
+pump of any size. docs/heat-pump-model.md derives the equations.
 """
 
 from collections.abc import Callable
@@ -14,12 +14,12 @@ import numpy as np
 
 from birches.heat_pump import refrigerant
 
-# Compressor losses are quoted at this ratio of condensing to evaporating
-# pressure, and grow with its cube. The cube is empirical.
+# Compressor losses are given at this ratio of condensing to evaporating pressure, and grow with its cube. The cube is
+# an empirical fit.
 _REFERENCE_PRESSURE_RATIO = 6.0
 _PRESSURE_RATIO_EXPONENT = 3
 
-# These bounds only matter far outside the conditions the model was fitted to.
+# These limits only matter far outside the conditions the model was fitted to.
 _MIN_OUTDOOR_HEAT_SHARE = 0.2
 _MIN_TEMP_LIFT_F = 5.0
 
@@ -28,16 +28,15 @@ _SOLVER_TOLERANCE = 1e-6
 
 
 class HeatPumpConstants(NamedTuple):
-    """What makes one heat pump different from another.
+    """The constants that describe one heat pump. HeatPump.calibrate_to_tests() fits them to test data.
 
     Attributes:
-        indoor_coil_conductance: Heat transfer conductance of the indoor coil at full airflow, per unit of nominal heat,
-            per F.
-        outdoor_coil_conductance: The same for the outdoor coil, including the effect of its fan.
+        indoor_coil_conductance: Heat transfer of the indoor coil at full airflow, per unit of nominal heat, per F.
+        outdoor_coil_conductance: The same for the outdoor coil, including its fan.
         work_factor: Compressor electricity divided by ideal work, at a low pressure ratio.
         standby_power: Constant draw of fans and electronics, as a fraction of nominal heat.
         work_loss: Fractional increase in compressor work at a pressure ratio of 6.
-        flow_loss: Fractional increase in the compressor speed needed at a pressure ratio of 6.
+        flow_loss: Fractional increase in the required compressor speed at a pressure ratio of 6.
     """
 
     indoor_coil_conductance: float
@@ -49,12 +48,12 @@ class HeatPumpConstants(NamedTuple):
 
 
 class CycleResult(NamedTuple):
-    """Solution of the cycle.
+    """Steady-state solution of the cycle.
 
     Attributes:
-        power_fraction: Electricity used, as a fraction of nominal heat.
-        displacement: Suction volume the compressor must sweep per unit of time. Proportional to compressor speed. Only
-            ratios are meaningful.
+        power_fraction: Electricity use, as a fraction of nominal heat.
+        displacement: Suction volume the compressor must pump per unit of time. Proportional to compressor speed, and
+            only meaningful as a ratio.
     """
 
     power_fraction: np.ndarray
@@ -70,7 +69,7 @@ def solve_cycle(
     airflow_fraction: np.ndarray,
     air_capacity_rate: np.ndarray,
 ) -> CycleResult:
-    """Finds the electricity and displacement needed to deliver heat.
+    """Finds the electricity use and compressor displacement needed to deliver a given amount of heat.
 
     Args:
         constants (HeatPumpConstants): Constants of the heat pump.
@@ -78,21 +77,21 @@ def solve_cycle(
         outdoor_temp_f (np.ndarray): Outdoor air temperature.
         room_temp_f (np.ndarray): Temperature of the air entering the indoor unit.
         airflow_fraction (np.ndarray): Indoor airflow, as a fraction of full airflow.
-        air_capacity_rate (np.ndarray): Mass flow times specific heat of the indoor air, per unit of nominal
-            heat, per F.
+        air_capacity_rate (np.ndarray): Mass flow times specific heat of the indoor air, per unit of nominal heat, per
+            F.
 
     Returns:
-        CycleResult: The electricity and compressor displacement at steady state.
+        CycleResult: Electricity use and compressor displacement at steady state.
 
     Raises:
-        RuntimeError: No steady state was found, which no known heat pump or weather causes.
+        RuntimeError: The solver did not converge. This doesn't happen for realistic heat pumps and weather.
     """
     conductance = constants.indoor_coil_conductance * np.sqrt(airflow_fraction)
     effectiveness = 1 - np.exp(-conductance / air_capacity_rate)
     ideal_condensing_temp_f = room_temp_f + heat_fraction / (effectiveness * air_capacity_rate)
 
     def run_compressor(assumed_work: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Returns the work and displacement needed if work were as assumed."""
+        """Returns the work and displacement required if the compressor did the assumed work."""
         outdoor_heat = np.maximum(heat_fraction - assumed_work, _MIN_OUTDOOR_HEAT_SHARE * heat_fraction)
         evaporating_temp_f = np.clip(
             outdoor_temp_f - outdoor_heat / constants.outdoor_coil_conductance, *refrigerant.EVAPORATING_RANGE_F
@@ -130,18 +129,18 @@ def solve_cycle(
 def _solve_compressor_work(
     run_compressor: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]], shape: tuple[int, ...]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Finds the compressor work that is consistent with itself.
+    """Finds the compressor work at which the cycle is in balance.
 
     The work depends on the evaporating temperature, which depends on the heat drawn from outdoors, which depends on the
-    work. Assuming more work means less heat from outdoors, a warmer evaporator and less work needed. The surplus (work
-    needed minus work assumed) therefore always falls as the assumed work rises, and has a single root between zero and
-    the work needed at zero.
+    work. Assuming more work means less heat from outdoors, a warmer evaporator and less work required. The surplus
+    (required work minus assumed work) therefore always falls as the assumed work rises, so it has exactly one root,
+    between zero and the work required at zero.
 
-    This uses regula falsi with the Illinois modification, which keeps the root bracketed. Simple repeated substitution
-    can oscillate forever in cold weather.
+    The solver is regula falsi with the Illinois modification, which keeps the root bracketed. Plain fixed-point
+    iteration can oscillate forever in cold weather.
 
     Args:
-        run_compressor: Function from assumed work to a tuple of needed work and displacement.
+        run_compressor: Function that maps assumed work to required work and displacement.
         shape: Shape of the arrays to solve for.
 
     Returns:
@@ -164,12 +163,12 @@ def _solve_compressor_work(
         )
         work_needed, displacement = run_compressor(work)
         surplus = work_needed - work
-        # Written so that a NaN, which never converges, does not keep the others waiting.
+        # Written this way so that a NaN, which never converges, doesn't hold up the other elements.
         if not np.any(np.abs(surplus) > _SOLVER_TOLERANCE * upper_work):
             break
 
-        # Replace the bound on the same side of the root. If that side has moved
-        # twice running, halve the surplus of the other so that it moves too.
+        # Replace the bound on the same side of the root. If that side has moved twice in a row, halve the other side's
+        # surplus so that it moves too.
         is_below_root = surplus > 0
         upper_surplus = np.where(is_below_root, np.where(was_below_root, upper_surplus / 2, upper_surplus), surplus)
         lower_surplus = np.where(is_below_root, surplus, np.where(was_above_root, lower_surplus / 2, lower_surplus))
@@ -178,5 +177,5 @@ def _solve_compressor_work(
         was_below_root = is_below_root
         was_above_root = ~is_below_root
     else:
-        raise RuntimeError("The heat pump cycle has no steady state under these conditions. Check the arguments.")
+        raise RuntimeError("The heat pump cycle did not converge. Check the arguments.")
     return work, displacement

@@ -1,6 +1,6 @@
-"""Checks that every model uses to refuse impossible values, and to judge how well it fits measurements.
+"""Input validation and calibration warnings.
 
-A value that is not a number fails every check, because comparisons with NaN are false.
+NaN fails every check, because comparisons with NaN are false.
 """
 
 import warnings
@@ -12,77 +12,78 @@ from scipy import optimize
 
 from birches.common.arrays import Numbers
 
-# Fits to laboratory tests are off by up to 15% for 13 heat pumps and 16% for 10 boilers with more than three tests, as
-# the root of the mean squared error. See studies/calibrate_heat_pump.py and studies/validate_boiler.py.
+# Warn above this error. Fits to laboratory tests have root mean squared errors of up to 15% for 13 heat pumps, and up
+# to 16% for the 10 boilers with more than three tests. See studies/calibrate_heat_pump.py and
+# studies/validate_boiler.py.
 _POOR_FIT_ERROR = 0.25
 
 Known = TypeVar("Known")
 
 
 class CalibrationWarning(UserWarning):
-    """A model was calibrated, but its result should not be trusted without a look at the measurements."""
+    """Warns that a calibrated model fits its test data poorly. Check the data before you use the model."""
 
 
 def check_positive(**values: Numbers | None) -> None:
-    """Checks that every value is a finite number above zero. None passes, because it means unknown.
+    """Checks that values are above zero and finite. None, which means unknown, passes.
 
     Args:
-        **values (float | np.ndarray | None): Values to check, by the name that the message should use.
+        **values (float | np.ndarray | None): Values to check, by argument name.
 
     Raises:
-        ValueError: A value is zero, negative or not finite.
+        ValueError: A value is zero, below zero, infinite or NaN.
     """
     _check(values, lambda value: (value > 0) & (value < np.inf), "must be positive")
 
 
 def check_not_negative(**values: Numbers | None) -> None:
-    """Checks that every value is a finite number of zero or more. None passes.
+    """Checks that values are zero or above, and finite. None, which means unknown, passes.
 
     Args:
-        **values (float | np.ndarray | None): Values to check, by the name that the message should use.
+        **values (float | np.ndarray | None): Values to check, by argument name.
 
     Raises:
-        ValueError: A value is negative or not finite.
+        ValueError: A value is below zero, infinite or NaN.
     """
     _check(values, lambda value: (value >= 0) & (value < np.inf), "must not be negative or missing")
 
 
 def check_share(**values: Numbers | None) -> None:
-    """Checks that every value lies between 0 and 1. None passes.
+    """Checks that values are fractions from 0 to 1. None, which means unknown, passes.
 
     Args:
-        **values (float | np.ndarray | None): Values to check, by the name that the message should use.
+        **values (float | np.ndarray | None): Values to check, by argument name.
 
     Raises:
-        ValueError: A value lies outside that range or is missing.
+        ValueError: A value is below 0, above 1 or NaN.
     """
     _check(values, lambda value: (value >= 0) & (value <= 1), "must be between 0 and 1")
 
 
 def check_finite(**values: Numbers | None) -> None:
-    """Checks that every value is a finite number. None passes.
+    """Checks that values are finite numbers. None, which means unknown, passes.
 
     Args:
-        **values (float | np.ndarray | None): Values to check, by the name that the message should use.
+        **values (float | np.ndarray | None): Values to check, by argument name.
 
     Raises:
-        ValueError: A value is infinite or missing.
+        ValueError: A value is infinite or NaN.
     """
     _check(values, np.isfinite, "must be a number")
 
 
 def get_known(value: Known | None, name: str) -> Known:
-    """Returns a value that may be None, for code that cannot do without it.
+    """Returns a value, or raises an error if it is None.
 
     Args:
-        value (object | None): The value, or None if it is unknown.
-        name (str): What to call it in the message.
+        value (object | None): The value.
+        name (str): Name to use in the error message.
 
     Returns:
         object: The value.
 
     Raises:
-        ValueError: It is unknown.
+        ValueError: The value is None.
     """
     if value is None:
         raise ValueError(f"{name} is unknown.")
@@ -90,23 +91,23 @@ def get_known(value: Known | None, name: str) -> Known:
 
 
 def check_convergence(solution: optimize.OptimizeResult) -> None:
-    """Checks that an optimization of SciPy found the best fit.
+    """Checks that a SciPy optimization converged.
 
     Args:
-        solution (scipy.optimize.OptimizeResult): What the optimization returned.
+        solution (scipy.optimize.OptimizeResult): Result of the optimization.
 
     Raises:
-        RuntimeError: It gave up before it found the best fit.
+        RuntimeError: It did not converge.
     """
     if not solution.success:
-        raise RuntimeError(f"The calibration found no best fit: {solution.message} Check the measurements.")
+        raise RuntimeError(f"The calibration did not converge: {solution.message} Check the measurements.")
 
 
 def warn_of_poor_fit(errors: Numbers) -> None:
-    """Warns if a calibrated model is further from its tests than real equipment usually is.
+    """Warns if a calibrated model misses its test data by more than is typical for real equipment.
 
     Args:
-        errors (np.ndarray): Predicted over measured value in each test, less 1.
+        errors (np.ndarray): Error of each test: predicted divided by measured, minus 1.
     """
     log_errors = np.log1p(np.atleast_1d(errors))
     typical = np.sqrt(np.mean(log_errors**2))

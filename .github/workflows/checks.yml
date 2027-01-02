@@ -45,9 +45,12 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install . pytest
-      - run: python -m pytest tests/test_checks.py tests/test_docstrings.py tests/test_geometry.py tests/test_heaters.py
+      - run: python -m pytest tests/test_checks.py tests/test_docstrings.py tests/test_geometry.py tests/test_heaters.py tests/test_insulation.py tests/test_windows.py tests/test_resilience.py
       - name: Use the installed copy, away from the repository
         run: |
           cd /
-          python -c "from birches import *; print(HeatPump(24_000).run_at_load(12_000, outdoor_temp_f=17))"
+          python -c "from birches import *; print(HeatPump(24_000, HeatPumpSystemType.DUCTED).run_at_load(12_000, outdoor_temp_f=17))"
           python "$GITHUB_WORKSPACE/examples/compare_heaters.py"
+          python "$GITHUB_WORKSPACE/examples/ride_out_outage.py"
+          python "$GITHUB_WORKSPACE/examples/replace_old_heaters.py"
+          python "$GITHUB_WORKSPACE/examples/choose_backup_power.py"

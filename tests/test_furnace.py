@@ -106,5 +106,5 @@ def test_furnace_burns_what_it_is_given():
 
 
 def test_flue_loss_needs_a_gas():
-    with pytest.raises(ValueError, match="flue gas of oil is not modeled"):
+    with pytest.raises(ValueError, match="only be computed for gaseous fuels"):
         compute_flue_loss(OIL, 400, 0.05)

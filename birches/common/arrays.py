@@ -1,4 +1,4 @@
-"""Numbers and arrays, which the models accept alike."""
+"""Array inputs. Every model accepts numbers, lists, arrays and table columns, and broadcasts them together."""
 
 from collections.abc import Sequence
 from typing import Any, Protocol, TypeAlias
@@ -7,25 +7,24 @@ import numpy as np
 
 
 class SupportsArray(Protocol):
-    """Anything that NumPy can turn into an array, such as a column of a table."""
+    """Any object that NumPy can convert to an array, such as a pandas Series."""
 
     def __array__(self) -> np.ndarray[Any, np.dtype[Any]]:
         """Creates the array."""
 
 
-# What a model accepts wherever its documentation says float | np.ndarray: a number, a list, an array or a column of a
-# table. Several of them are broadcast together, so one outdoor temperature can go with many loads.
+# The type of every argument documented as float | np.ndarray: a number, list, array or pandas Series.
 Numbers: TypeAlias = float | Sequence[float] | SupportsArray
 
 
 def broadcast_floats(*values: Numbers) -> tuple[np.ndarray, ...]:
-    """Converts numbers and arrays to arrays of floats with one common shape.
+    """Converts numbers and arrays to float arrays of the same shape.
 
     Args:
-        *values (float | np.ndarray): What to convert.
+        *values (float | np.ndarray): Numbers or arrays.
 
     Returns:
-        tuple[np.ndarray, ...]: One array for each. They may share memory, so they should not be changed.
+        tuple[np.ndarray, ...]: One array per input. They may share memory, so don't modify them.
 
     Example:
         >>> [array.tolist() for array in broadcast_floats(1, [2, 3])]

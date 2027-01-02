@@ -1,17 +1,18 @@
-"""What all heating equipment has in common.
+"""The interface shared by all heating equipment.
 
-Every heater can say how much heat it can deliver and what it uses to meet a load. Code that compares equipment,
-such as examples/compare_heaters.py, therefore works with any kind of heater. Whatever belongs to an installation, such
-as the ducts of a furnace, is an attribute of the heater.
+Every heater in the library answers the same three questions: how much heat it can deliver (compute_max_heat), what it
+uses to meet a heating load (run_at_load), and how much power it draws while running (compute_running_power). Code that
+compares heaters therefore works with any of them.
 
 Typical usage example:
 
-  heaters = {"boiler": OilBoiler(100_000), "heat pumps": HeaterGroup(HeatPump(20_000), count=3)}
+  heaters = {"boiler": OilBoiler(100_000), "baseboards": HeaterGroup(ElectricHeater(5_000), count=6)}
   for name, heater in heaters.items():
       result = heater.run_at_load(load_btu_per_h=25_000, outdoor_temp_f=20)
       print(name, heater.energy_source, result.energy_btu_per_h)
 
-A wood stove is not a Heater, because it follows its fire instead of the load. See birches/stove.py.
+Wood stoves are the exception. You set a burn rate, not a load, so they have run_at_burn_rate() instead. See
+birches/stove.py.
 """
 
 import dataclasses
@@ -25,28 +26,29 @@ from birches.common.arrays import Numbers, broadcast_floats
 from birches.common.checks import check_positive
 from birches.common.units import BTU_PER_KWH
 
-# The usual indoor temperature of laboratory ratings.
+# Standard indoor temperature for equipment ratings.
 RATING_ROOM_TEMP_F = 70.0
 
 
 class EnergySource(enum.Enum):
-    """Where the heat comes from. Equipment that burns a fuel also uses some electricity."""
+    """What a heater runs on. Fuel-burning equipment also uses some electricity."""
 
     ELECTRICITY = "electricity"
     OIL = "oil"
+    KEROSENE = "kerosene"
     PROPANE = "propane"
     NATURAL_GAS = "natural_gas"
     WOOD = "wood"
 
 
 class OperatingPoint(NamedTuple):
-    """Performance under given conditions, averaged over on and off periods.
+    """Heat output and energy use of a heater at given conditions, averaged over its on and off cycles.
 
     Attributes:
         heat_btu_per_h: Heat delivered to the rooms.
-        power_kw: Electricity used.
-        fuel_btu_per_h: Energy content of the fuel used. Zero for a heat pump.
-        unmet_load_btu_per_h: Load beyond what the heater can deliver.
+        power_kw: Average electricity use.
+        fuel_btu_per_h: Energy in the fuel burned. 0 for electric heaters.
+        unmet_load_btu_per_h: Part of the heating load beyond the heater's capacity.
     """
 
     heat_btu_per_h: np.ndarray
@@ -58,92 +60,117 @@ class OperatingPoint(NamedTuple):
     def from_values(
         cls, *, heat_btu_per_h: Numbers, power_kw: Numbers, fuel_btu_per_h: Numbers, unmet_load_btu_per_h: Numbers
     ) -> "OperatingPoint":
-        """Creates a result whose values are all arrays, also where they are single numbers.
+        """Creates an operating point from numbers or arrays, which are broadcast to one shape.
 
         Args:
             heat_btu_per_h (float | np.ndarray): Heat delivered to the rooms.
-            power_kw (float | np.ndarray): Electricity used.
-            fuel_btu_per_h (float | np.ndarray): Energy content of the fuel used.
-            unmet_load_btu_per_h (float | np.ndarray): Load beyond what the heater can deliver.
+            power_kw (float | np.ndarray): Average electricity use.
+            fuel_btu_per_h (float | np.ndarray): Energy in the fuel burned.
+            unmet_load_btu_per_h (float | np.ndarray): Part of the heating load beyond the heater's capacity.
 
         Returns:
-            OperatingPoint: The values as arrays of one shape.
+            OperatingPoint: The same values, all as arrays.
         """
         return cls(*broadcast_floats(heat_btu_per_h, power_kw, fuel_btu_per_h, unmet_load_btu_per_h))
 
     @property
     def energy_btu_per_h(self) -> np.ndarray:
-        """Electricity and fuel used, together."""
+        """Total energy use: electricity plus fuel."""
         return np.asarray(self.fuel_btu_per_h + self.power_kw * BTU_PER_KWH)
 
     @property
     def efficiency(self) -> np.ndarray:
-        """Heat delivered divided by electricity and fuel together, which means the same for all equipment.
+        """Heat delivered divided by total energy use, electricity included.
 
-        Above 1 for a heat pump. NaN when no energy is used.
+        This is the number to use when comparing different kinds of equipment. It is above 1 for a heat pump, and NaN
+        when the heater uses no energy.
         """
         return _divide(self.heat_btu_per_h, self.energy_btu_per_h)
 
     @property
     def fuel_efficiency(self) -> np.ndarray:
-        """Heat delivered divided by fuel energy, as ratings of boilers and furnaces have it. NaN without fuel."""
+        """Heat delivered divided by fuel energy, ignoring electricity. This is how boilers and furnaces are rated.
+
+        NaN for equipment that burns no fuel.
+        """
         return _divide(self.heat_btu_per_h, self.fuel_btu_per_h)
 
     @property
     def cop(self) -> np.ndarray:
-        """Heat delivered divided by electricity used, in the same unit. NaN with fuel, or without electricity."""
+        """Coefficient of performance: heat delivered divided by electricity used, in the same units.
+
+        NaN for equipment that burns fuel, and when no electricity is used.
+        """
         return _divide(self.heat_btu_per_h, np.where(self.fuel_btu_per_h > 0, np.nan, self.power_kw * BTU_PER_KWH))
 
 
 class Heater(Protocol):
-    """Equipment that follows a heating load.
+    """The methods that every heater has.
 
-    Arguments may be scalars or arrays, and are broadcast together. A result is NaN wherever an argument that it depends
-    on is NaN, so a gap in the weather shows up as a gap and never as an hour without heating.
+    Arguments can be numbers or arrays, which are broadcast together. If an input is NaN, such as a missing hour of
+    weather, the result for that hour is NaN too.
     """
 
     @property
     def energy_source(self) -> EnergySource:
-        """Main source of energy."""
+        """What the heater runs on."""
 
     def compute_max_heat(self, outdoor_temp_f: Numbers, *, room_temp_f: Numbers = RATING_ROOM_TEMP_F) -> np.ndarray:
-        """Computes the most heat that the heater can deliver to the rooms.
+        """Computes the heating capacity: the most heat the heater can deliver to the rooms.
 
         Args:
             outdoor_temp_f (float | np.ndarray): Outdoor temperature.
-            room_temp_f (float | np.ndarray): Temperature of the rooms.
+            room_temp_f (float | np.ndarray): Room temperature.
 
         Returns:
-            np.ndarray: The most heat in Btu/h.
+            np.ndarray: Heating capacity in Btu/h.
         """
 
     def run_at_load(
         self, load_btu_per_h: Numbers, *, outdoor_temp_f: Numbers, room_temp_f: Numbers = RATING_ROOM_TEMP_F
     ) -> OperatingPoint:
-        """Computes average performance while meeting a load.
+        """Computes the heat output and energy use at a given heating load.
 
         Args:
-            load_btu_per_h (float | np.ndarray): Heat needed by the rooms.
+            load_btu_per_h (float | np.ndarray): Heating load of the rooms.
             outdoor_temp_f (float | np.ndarray): Outdoor temperature.
-            room_temp_f (float | np.ndarray): Temperature of the rooms.
+            room_temp_f (float | np.ndarray): Room temperature.
 
         Returns:
-            OperatingPoint: Performance averaged over the times when the heater runs and rests. What it cannot supply is
-            unmet load.
+            OperatingPoint: Averages over the heater's on and off cycles. Any load above capacity is reported as unmet.
 
         Raises:
-            ValueError: A load is negative.
+            ValueError: A load is below zero.
+        """
+
+    def compute_running_power(
+        self, load_btu_per_h: Numbers, *, outdoor_temp_f: Numbers, room_temp_f: Numbers = RATING_ROOM_TEMP_F
+    ) -> np.ndarray:
+        """Computes the power draw while the heater is running, for sizing a generator or battery.
+
+        This is higher than the average power from run_at_load() whenever the heater cycles on and off. A boiler that
+        runs half the time draws its full 300 W while it runs, but averages 150 W.
+
+        Args:
+            load_btu_per_h (float | np.ndarray): Heating load of the rooms.
+            outdoor_temp_f (float | np.ndarray): Outdoor temperature.
+            room_temp_f (float | np.ndarray): Room temperature.
+
+        Returns:
+            np.ndarray: Power draw in kW. Excludes the brief surge when a motor starts.
+
+        Raises:
+            ValueError: A load is below zero.
         """
 
 
 @dataclasses.dataclass(frozen=True)
 class HeaterGroup:
-    """Identical heaters that share a load equally. A group is a Heater too.
+    """Several identical heaters that split the load equally. The group can be used anywhere a single heater can.
 
     Attributes:
         unit: One of the heaters.
-        count: Number of heaters. It may be a fraction: 1.5 behaves like one heater of one and a half times the size,
-            with that much more output and electricity at the same share of its load.
+        count: Number of heaters. Fractions are allowed: a count of 1.5 behaves like one heater 1.5 times the size.
 
     Example:
         >>> from birches import ElectricHeater
@@ -160,46 +187,64 @@ class HeaterGroup:
 
     @property
     def energy_source(self) -> EnergySource:
-        """Main source of energy."""
+        """What the heaters run on."""
         return self.unit.energy_source
 
     def compute_max_heat(self, outdoor_temp_f: Numbers, *, room_temp_f: Numbers = RATING_ROOM_TEMP_F) -> np.ndarray:
-        """Computes the most heat that the group can deliver. See Heater.
+        """Computes the combined heating capacity of the group.
 
         Args:
             outdoor_temp_f (float | np.ndarray): Outdoor temperature.
-            room_temp_f (float | np.ndarray): Temperature of the rooms.
+            room_temp_f (float | np.ndarray): Room temperature.
 
         Returns:
-            np.ndarray: The most heat of all heaters together, in Btu/h.
+            np.ndarray: Heating capacity in Btu/h.
         """
         return np.asarray(self.count * self.unit.compute_max_heat(outdoor_temp_f, room_temp_f=room_temp_f))
 
     def run_at_load(
         self, load_btu_per_h: Numbers, *, outdoor_temp_f: Numbers, room_temp_f: Numbers = RATING_ROOM_TEMP_F
     ) -> OperatingPoint:
-        """Computes the performance of the whole group while meeting a load.
+        """Computes the heat output and energy use of the whole group at a given heating load.
 
         Args:
-            load_btu_per_h (float | np.ndarray): Heat needed from all heaters together.
+            load_btu_per_h (float | np.ndarray): Total heating load on the group.
             outdoor_temp_f (float | np.ndarray): Outdoor temperature.
-            room_temp_f (float | np.ndarray): Temperature of the rooms.
+            room_temp_f (float | np.ndarray): Room temperature.
 
         Returns:
-            OperatingPoint: Sums over the heaters of the group.
+            OperatingPoint: Totals for the group.
         """
         one = self.unit.run_at_load(
             np.asarray(load_btu_per_h, dtype=float) / self.count, outdoor_temp_f=outdoor_temp_f, room_temp_f=room_temp_f
         )
         return OperatingPoint(*(np.asarray(self.count * value) for value in one))
 
+    def compute_running_power(
+        self, load_btu_per_h: Numbers, *, outdoor_temp_f: Numbers, room_temp_f: Numbers = RATING_ROOM_TEMP_F
+    ) -> np.ndarray:
+        """Computes the power draw of the group while all its heaters are running.
+
+        Args:
+            load_btu_per_h (float | np.ndarray): Total heating load on the group.
+            outdoor_temp_f (float | np.ndarray): Outdoor temperature.
+            room_temp_f (float | np.ndarray): Room temperature.
+
+        Returns:
+            np.ndarray: Power draw in kW.
+        """
+        one = self.unit.compute_running_power(
+            np.asarray(load_btu_per_h, dtype=float) / self.count, outdoor_temp_f=outdoor_temp_f, room_temp_f=room_temp_f
+        )
+        return np.asarray(self.count * one)
+
 
 class ZoneHeater(NamedTuple):
-    """A heater and the zones of a house that it heats, for HouseSimulation.
+    """A heater and the zones it heats, for HouseSimulation.
 
     Attributes:
         heater: The heater.
-        zones: Indices of the zones, in the order of the building.
+        zones: Indices of the zones in Building.zones.
     """
 
     heater: Heater

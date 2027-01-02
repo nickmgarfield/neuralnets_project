@@ -1,7 +1,8 @@
-"""Fuels, and the heat lost up the flue when a gaseous one burns.
+"""Heating fuels, and the heat they lose up the flue.
 
-The loss follows from the temperature and oxygen content of the flue gas. The heat of the water vapor in it is included,
-because efficiencies here use the higher heating value of the fuel, as US ratings do. See docs/duct-propane-model.md.
+The flue loss of a gaseous fuel follows from the temperature and oxygen content of its flue gas. It includes the latent
+heat of water vapor, because US efficiency ratings are based on the higher heating value of the fuel. See
+docs/duct-propane-model.md.
 
 Typical usage example:
 
@@ -19,7 +20,7 @@ from birches.common.checks import check_positive
 from birches.common.units import ATMOSPHERE_PSI
 from birches.heater import RATING_ROOM_TEMP_F, EnergySource
 
-# Average heat capacities between room and flue temperature, and latent heat of water at 77 F, in Btu per lb-mol.
+# Average molar heat capacities between room and flue temperature, and latent heat of water at 77 F, in Btu per lb-mol.
 # From the NIST Chemistry WebBook, https://webbook.nist.gov/chemistry/.
 _CARBON_DIOXIDE_CAPACITY = 9.79
 _WATER_VAPOR_CAPACITY = 8.19
@@ -27,15 +28,15 @@ _NITROGEN_CAPACITY = 7.05
 _OXYGEN_CAPACITY = 7.28
 _WATER_LATENT_HEAT = 18_917
 
-# Nitrogen and argon per mol of oxygen in air.
+# Mol of nitrogen and argon per mol of oxygen in air.
 _NITROGEN_PER_OXYGEN = 3.773
-# ASSUMED: relative humidity of the air that the burner takes in, in winter.
+# ASSUMED: relative humidity of the combustion air in winter.
 _ROOM_HUMIDITY = 0.35
 
 
 @dataclasses.dataclass(frozen=True)
 class GasComposition:
-    """What a gaseous fuel consists of, which decides what leaves through the flue.
+    """Chemical composition of a gaseous fuel, which determines its flue loss.
 
     Attributes:
         carbon: Carbon atoms per molecule.
@@ -55,13 +56,15 @@ class GasComposition:
 
 @dataclasses.dataclass(frozen=True)
 class Fuel:
-    """Something that burns, in the unit in which it is sold.
+    """A heating fuel and its energy content.
+
+    The library defines OIL, KEROSENE, PROPANE, NATURAL_GAS and WOOD.
 
     Attributes:
-        source: What the bill calls it.
-        unit: What it is sold by.
-        btu_per_unit: Energy in that unit, on the higher heating value.
-        gas: Its composition, which the loss through the flue needs. None if it is not a gas.
+        source: Energy source, for computing emissions.
+        unit: Unit it is sold in, such as "gallon".
+        btu_per_unit: Higher heating value per unit.
+        gas: Chemical composition, needed only to compute the flue loss of a gaseous fuel.
     """
 
     source: EnergySource
@@ -73,9 +76,10 @@ class Fuel:
         check_positive(btu_per_unit=self.btu_per_unit)
 
 
-# Energy in a gallon and a therm from https://www.eia.gov/energyexplained/units-and-calculators/, and heats of
-# combustion from the NIST Chemistry WebBook.
+# Energy per gallon and per therm from https://www.eia.gov/energyexplained/units-and-calculators/. Heats of combustion
+# from the NIST Chemistry WebBook.
 OIL = Fuel(EnergySource.OIL, "gallon", 138_500)
+KEROSENE = Fuel(EnergySource.KEROSENE, "gallon", 135_000)
 PROPANE = Fuel(EnergySource.PROPANE, "gallon", 91_452, GasComposition(3.0, 8.0, heating_value_btu_per_lb_mol=954_100))
 # Mostly methane, with a little ethane.
 NATURAL_GAS = Fuel(
@@ -87,14 +91,16 @@ WOOD = Fuel(EnergySource.WOOD, "cord", 22_000_000)
 
 def _get_composition(fuel: Fuel) -> GasComposition:
     if fuel.gas is None:
-        raise ValueError(f"The flue gas of {fuel.source.value} is not modeled, only that of gases such as propane.")
+        raise ValueError(
+            f"The flue loss can only be computed for gaseous fuels such as propane, not for {fuel.source.value}."
+        )
     return fuel.gas
 
 
 def _compute_flue_moles(
     gas: GasComposition, oxygen_fraction: Numbers, room_temp_f: Numbers, room_humidity: Numbers
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
-    """Computes oxygen, nitrogen, water from combustion and water from the air, in mol per mol of fuel."""
+    """Computes the mol of oxygen, nitrogen, water from combustion and water from humid air, per mol of fuel."""
     oxygen_fraction = np.asarray(oxygen_fraction, dtype=float)
     if np.any(oxygen_fraction < 0) or np.any(oxygen_fraction >= 0.2):
         raise ValueError("oxygen_fraction must be at least 0 and below 0.2.")
@@ -118,19 +124,19 @@ def compute_dew_point(
     room_temp_f: Numbers = RATING_ROOM_TEMP_F,
     room_humidity: Numbers = _ROOM_HUMIDITY,
 ) -> np.ndarray:
-    """Computes the temperature in F below which water condenses from the flue gas.
+    """Computes the dew point of the flue gas, below which its water vapor condenses.
 
     Args:
-        fuel (Fuel): The gas burned.
+        fuel (Fuel): PROPANE, NATURAL_GAS or another gaseous fuel.
         oxygen_fraction (float | np.ndarray): Oxygen in the dry flue gas, by volume.
-        room_temp_f (float | np.ndarray): Temperature of the air supplied to the burner.
-        room_humidity (float | np.ndarray): Relative humidity of that air, as a fraction.
+        room_temp_f (float | np.ndarray): Temperature of the combustion air.
+        room_humidity (float | np.ndarray): Relative humidity of the combustion air, as a fraction.
 
     Returns:
         np.ndarray: Dew point in F.
 
     Raises:
-        ValueError: The fuel is not a gas, or the oxygen fraction is negative or not below that of air.
+        ValueError: The fuel has no gas composition, or the oxygen fraction is below zero or as high as in air.
     """
     gas = _get_composition(fuel)
     oxygen, nitrogen, fuel_water, air_water = _compute_flue_moles(gas, oxygen_fraction, room_temp_f, room_humidity)
@@ -146,22 +152,21 @@ def compute_flue_loss(
     room_temp_f: Numbers = RATING_ROOM_TEMP_F,
     room_humidity: Numbers = _ROOM_HUMIDITY,
 ) -> np.ndarray:
-    """Computes the fraction of the fuel's energy that leaves with the flue gas.
-
-    Gas below its dew point is assumed to be saturated, with the rest of its water condensed.
+    """Computes the flue loss: the fraction of the fuel's energy that leaves with the flue gas.
 
     Args:
-        fuel (Fuel): The gas burned.
-        flue_temp_f (float | np.ndarray): Temperature of the gas as it leaves the heat exchanger.
-        oxygen_fraction (float | np.ndarray): Oxygen in the dry flue gas, by volume. Service technicians measure this.
-        room_temp_f (float | np.ndarray): Temperature of the air supplied to the burner.
-        room_humidity (float | np.ndarray): Relative humidity of that air, as a fraction.
+        fuel (Fuel): PROPANE, NATURAL_GAS or another gaseous fuel.
+        flue_temp_f (float | np.ndarray): Temperature of the flue gas leaving the heat exchanger.
+        oxygen_fraction (float | np.ndarray): Oxygen in the dry flue gas, by volume. A service technician measures this.
+        room_temp_f (float | np.ndarray): Temperature of the combustion air.
+        room_humidity (float | np.ndarray): Relative humidity of the combustion air, as a fraction.
 
     Returns:
-        np.ndarray: The loss as a fraction of the higher heating value.
+        np.ndarray: Flue loss as a fraction of the higher heating value. Flue gas below its dew point is treated as
+        saturated, with the excess water condensed.
 
     Raises:
-        ValueError: The fuel is not a gas, or the oxygen fraction is negative or not below that of air.
+        ValueError: The fuel has no gas composition, or the oxygen fraction is below zero or as high as in air.
 
     Example:
         >>> round(float(compute_flue_loss(PROPANE, flue_temp_f=350, oxygen_fraction=0.08)), 2)
@@ -171,7 +176,7 @@ def compute_flue_loss(
     gas = _get_composition(fuel)
     oxygen, nitrogen, fuel_water, air_water = _compute_flue_moles(gas, oxygen_fraction, room_temp_f, room_humidity)
     dry_gas = gas.carbon + oxygen + nitrogen
-    # Above 195 F the gas is always far from saturated.
+    # Above 195 F the flue gas is always far from saturated.
     saturation_psi = psychrometrics.compute_saturation_pressure(np.minimum(flue_temp_f, 195.0))
     vapor = np.minimum(fuel_water + air_water, dry_gas * saturation_psi / (ATMOSPHERE_PSI - saturation_psi))
     capacity = (

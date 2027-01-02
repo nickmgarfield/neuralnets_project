@@ -1,6 +1,7 @@
-"""Fuel use of condensing boilers, which burn propane or natural gas.
+"""Condensing boilers that burn propane or natural gas.
 
-The efficiency depends on how cool the water returns from the house. See docs/duct-propane-model.md.
+A condensing boiler is most efficient when the water returns from the house cool enough for the flue gas to condense, so
+its efficiency depends on the return water temperature. See docs/duct-propane-model.md.
 
 Typical usage example:
 
@@ -18,33 +19,32 @@ from birches.common.arrays import Numbers
 from birches.common.checks import check_finite, check_share
 from birches.fuel import PROPANE, Fuel, compute_flue_loss
 
-# Fitted by validate_ducts.fit_condensing_boiler to one condensing gas boiler.
+# Fitted to one condensing gas boiler by validate_ducts.fit_condensing_boiler.
 _CONDENSING_OXYGEN = 0.05
 _CONDENSING_APPROACH_F = -1.9
 _CONDENSING_JACKET_LOSS = 0.011
-# Idle loss of the same boiler, whose water reached 180 F (https://doi.org/10.2172/924431, test 11-9).
+# Idle loss of the same boiler, with supply water at 180 F (https://doi.org/10.2172/924431, test 11-9).
 _CONDENSING_IDLE_LOSS = 0.0060
 
-# Baseboards sized for 180 F water, on an average winter day.
+# Typical on an average winter day, for baseboards sized for 180 F water.
 _TYPICAL_RETURN_WATER_TEMP_F = 150.0
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class CondensingBoiler(Boiler):
-    """A condensing boiler that supplies baseboards, radiators or heated floors.
+    """A condensing boiler that burns propane or natural gas.
 
-    The constants were measured on one boiler that burned natural gas. For propane, only the chemistry of the flue gas
-    changes.
+    The defaults were measured on one natural gas boiler. For propane, the model changes only the flue gas chemistry.
 
     Attributes:
-        nominal_heat_btu_per_h: Heat output with the burner on continuously.
-        return_water_temp_f: Temperature of the water as it comes back from the house.
-        fuel: Propane or natural gas.
+        nominal_heat_btu_per_h: Heat output with the burner running continuously.
+        return_water_temp_f: Temperature of the water returning from the house. Lower is more efficient.
+        fuel: PROPANE or NATURAL_GAS.
         oxygen_fraction: Oxygen in the dry flue gas, by volume.
-        approach_f: Flue gas temperature less return water temperature.
-        jacket_loss: Heat lost through the cabinet while the burner is on, as a fraction of the fuel.
-        idle_loss_fraction: Fuel needed to keep the boiler warm with no load, as in Boiler. The other attributes are
-            those of Boiler too.
+        approach_f: How much hotter the flue gas is than the return water.
+        jacket_loss: Heat lost through the cabinet while the burner runs, as a fraction of the fuel.
+        idle_loss_fraction: Fuel needed to keep the boiler hot with no load. See Boiler for this and the remaining
+            attributes.
 
     Example:
         >>> boiler = CondensingBoiler(nominal_heat_btu_per_h=85_000)
@@ -66,27 +66,27 @@ class CondensingBoiler(Boiler):
         check_share(jacket_loss=self.jacket_loss)
         if not 0 < self.steady_efficiency <= 1:
             raise ValueError(
-                "The losses leave no heat, or more than the fuel holds. Check the flue gas and jacket_loss."
+                "The steady-state efficiency must be above 0 and at most 1. Check the flue gas and jacket_loss."
             )
 
     @property
     def supply_water_temp_f(self) -> float:
-        """Temperature of the water as it leaves for the house, which is the hottest in the boiler."""
+        """Temperature of the water leaving the boiler for the house."""
         return self.return_water_temp_f + self.water_temp_drop_f
 
     @property
     def steady_efficiency(self) -> float:
-        """Efficiency with the burner on continuously, for water returning at return_water_temp_f."""
+        """Steady-state efficiency at the boiler's return_water_temp_f."""
         return float(self.compute_steady_efficiency(self.return_water_temp_f))
 
     def compute_steady_efficiency(self, return_water_temp_f: Numbers) -> np.ndarray:
-        """Computes the efficiency with the burner on, for water returning at any temperature.
+        """Computes the steady-state efficiency at any return water temperature.
 
         Args:
-            return_water_temp_f (float | np.ndarray): Temperature of the water that enters the boiler.
+            return_water_temp_f (float | np.ndarray): Temperature of the water entering the boiler.
 
         Returns:
-            np.ndarray: Efficiency on the higher heating value, after the losses of the flue and the jacket.
+            np.ndarray: Efficiency after flue and jacket losses, based on the fuel's higher heating value.
         """
         flue_temp_f = np.asarray(return_water_temp_f, dtype=float) + self.approach_f
         return 1 - self.jacket_loss - compute_flue_loss(self.fuel, flue_temp_f, self.oxygen_fraction)

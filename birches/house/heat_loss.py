@@ -1,9 +1,9 @@
-"""Steady heat loss of a house.
+"""Steady heat loss of a house, as in a heating load calculation.
 
-  compute_zone_loss     The steady heat loss of a zone, by part.
-  compute_buildings_ua  The same per degree, for all zones of one or many buildings.
+  compute_zone_loss     Heat loss of a zone on a cold day, by component.
+  compute_buildings_ua  Heat loss coefficient (UA) of many buildings at once.
 
-Both simulate the house on a cold day without sun.
+Both run OCHRE at a constant outdoor temperature without sun.
 """
 
 from typing import NamedTuple
@@ -18,14 +18,14 @@ from birches.house.zone_simulation import HELD_ROOM_TEMP_F, SETTLING_STEPS, Zone
 
 
 class ZoneLoss(NamedTuple):
-    """Steady heat loss of a zone, by part.
+    """Steady heat loss of a zone, by component.
 
     Attributes:
-        walls_btu_per_h: Heat lost through the walls.
-        ceilings_btu_per_h: Heat lost to the attic.
-        openings_btu_per_h: Heat lost through windows and doors.
-        foundation_btu_per_h: Heat lost to the basement, the crawlspace or the slab.
-        air_leakage_btu_per_h: Heat lost with leaking air.
+        walls_btu_per_h: Heat loss through the walls.
+        ceilings_btu_per_h: Heat loss through the ceiling to the attic.
+        openings_btu_per_h: Heat loss through windows and doors, without air leakage.
+        foundation_btu_per_h: Heat loss to the basement, crawlspace or slab.
+        air_leakage_btu_per_h: Heat loss from air leakage.
     """
 
     walls_btu_per_h: float
@@ -36,11 +36,11 @@ class ZoneLoss(NamedTuple):
 
     @property
     def total_btu_per_h(self) -> float:
-        """Heat lost through all parts."""
+        """Total heat loss."""
         return sum(self)
 
 
-# Surfaces that make up each part of the heat loss.
+# OCHRE surfaces that belong to each component.
 _PARTS = {
     "Exterior Wall": "walls",
     "Attic Floor": "ceilings",
@@ -49,29 +49,31 @@ _PARTS = {
 }
 PARTS = tuple(name.removesuffix("_btu_per_h") for name in ZoneLoss._fields)
 
-# Losses that were computed before, in this process or in another. Zones cannot change, so theirs do not either.
+# Cache of results, filled by this process and by worker processes. Zones are immutable, so the results stay valid.
 _known_losses: dict[tuple, ZoneLoss] = {}
 _MAX_KNOWN_LOSSES = 4096
-# Fewer zones than this are simulated sooner than another process starts.
+# Starting worker processes only pays off above this many zones.
 _MANY_ZONES = 20
 
 
 def compute_zone_loss(
     zone: Zone, air_changes_at_50_pa: float, outdoor_temp_f: float = OUTDOOR_TEMP_F, wind_mph: float = WIND_MPH
 ) -> ZoneLoss:
-    """Computes the steady heat loss of a zone at 68 F by part. The soil is as cold as the air.
+    """Computes the steady heat loss of a zone at 68 F, by component.
+
+    The ground is taken to be as cold as the outdoor air. Results are cached, so repeated calls are instant.
 
     Args:
         zone (Zone): The zone.
-        air_changes_at_50_pa (float): Its air leakage, such as from Building.compute_air_changes().
+        air_changes_at_50_pa (float): Air leakage (ACH50), such as from Building.compute_air_changes().
         outdoor_temp_f (float): Outdoor temperature.
         wind_mph (float): Wind speed.
 
     Returns:
-        ZoneLoss: The heat loss of each part. It is remembered, so asking for the same one again takes no time.
+        ZoneLoss: Heat loss of each component.
 
     Raises:
-        ValueError: Something about the zone is unknown.
+        ValueError: An attribute of the zone that affects the heat loss is unknown.
     """
     case = (zone, air_changes_at_50_pa, outdoor_temp_f, wind_mph)
     if case not in _known_losses:
@@ -95,19 +97,19 @@ def _simulate_loss(zone: Zone, air_changes_at_50_pa: float, outdoor_temp_f: floa
     for name, flow in simulation.compute_conduction().items():
         if name in _PARTS:
             losses[_PARTS[name]] += flow
-    # OCHRE's windows have no layers, so theirs is found by difference.
+    # OCHRE's windows have no layers, so their heat loss is what remains after subtracting everything else.
     losses["openings"] = heat_btu_per_h - sum(losses.values())
     return ZoneLoss(**{f"{part}_btu_per_h": float(loss) for part, loss in losses.items()})
 
 
 def compute_buildings_ua(buildings: list[Building]) -> np.ndarray:
-    """Computes the steady heat loss of many buildings with equally many zones, in Btu/h per F.
+    """Computes the heat loss coefficient (UA) of many buildings, by zone and component.
 
     Args:
-        buildings (list[Building]): The buildings.
+        buildings (list[Building]): The buildings. All must have the same number of zones.
 
     Returns:
-        np.ndarray: An array with one row for each building, then one for each zone, and one column for each of PARTS.
+        np.ndarray: UA in Btu/h per F, with one row per building, then one per zone, and one column for each of PARTS.
     """
     cases = [
         [(zone, house.compute_air_changes(zone), OUTDOOR_TEMP_F, WIND_MPH) for zone in house.zones]

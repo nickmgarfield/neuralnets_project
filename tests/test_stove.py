@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 
 from birches import EnergySource, stove
-from birches.stove import InstalledWoodStove, StoveType, WoodStove
+from birches.stove import StoveType, WoodStove
 from studies import validate_stove
 
-NONCATALYTIC = WoodStove.from_type(StoveType.NONCATALYTIC)
+NONCATALYTIC = WoodStove.from_type(StoveType.NONCATALYTIC, field_factor=1)
 BURN_RATES_LB_PER_H = np.array([1.3, 2.2, 4.4, 8.8])
 
 
@@ -25,7 +25,7 @@ def surface_tests():
 
 @pytest.mark.parametrize("stove_type", StoveType)
 def test_energy_is_conserved(stove_type):
-    point = WoodStove.from_type(stove_type).run_at_burn_rate(BURN_RATES_LB_PER_H)
+    point = WoodStove.from_type(stove_type, field_factor=1).run_at_burn_rate(BURN_RATES_LB_PER_H)
     total = point.efficiency + point.chemical_loss + point.latent_loss + point.sensible_loss
     np.testing.assert_allclose(total, 1.0)
     np.testing.assert_allclose(point.heat_btu_per_h, point.efficiency * point.fuel_btu_per_h)
@@ -85,7 +85,9 @@ def test_reported_flue_loss_matches_flow_and_temperature(tests):
 def test_constants_match_the_tests(tests, stove_type):
     training = tests[(tests["study"] == "arb") & (tests["type"] == stove_type)]
     fitted = dataclasses.astuple(validate_stove.fit_stove(training))
-    np.testing.assert_allclose(dataclasses.astuple(stove.TYPICAL_STOVES[stove_type]), fitted, rtol=0.005, atol=0.005)
+    np.testing.assert_allclose(
+        dataclasses.astuple(WoodStove.from_type(stove_type, field_factor=1)), fitted, rtol=0.005, atol=0.005
+    )
 
 
 def test_conductance_matches_the_tests(tests):
@@ -110,10 +112,10 @@ def test_surface_area_does_not_depend_on_burn_rate(surface_tests):
     assert area_ft2.std() / area_ft2.mean() < 0.15
 
 
-def test_home_factors_match_the_field_data():
+def test_field_factors_match_the_field_data():
     factors = validate_stove.evaluate_homes().set_index("stove_type")["factor"]
-    assert factors["conventional"] == pytest.approx(stove.CONVENTIONAL_HOME_FACTOR, abs=0.005)
-    assert factors["certified"] == pytest.approx(stove.CERTIFIED_HOME_FACTOR, abs=0.005)
+    assert factors["conventional"] == pytest.approx(stove.CONVENTIONAL_FIELD_FACTOR, abs=0.005)
+    assert factors["certified"] == pytest.approx(stove.CERTIFIED_FIELD_FACTOR, abs=0.005)
 
 
 def test_certification_reproduces_airflow_and_combustion():
@@ -136,14 +138,20 @@ def test_reported_heat_matches_wood_burned():
 
 @pytest.mark.parametrize("stove_type", StoveType)
 def test_stoves_do_worse_at_home(stove_type):
-    laboratory = WoodStove.from_type(stove_type)
-    home = InstalledWoodStove.from_type(stove_type)
+    laboratory = WoodStove.from_type(stove_type, field_factor=1)
+    home = WoodStove.from_type(stove_type)
     in_laboratory, at_home = laboratory.run_at_burn_rate(3.0), home.run_at_burn_rate(3.0)
-    assert at_home.efficiency == pytest.approx(home.home_factor * in_laboratory.efficiency)
+    assert at_home.efficiency == pytest.approx(home.field_factor * in_laboratory.efficiency)
     assert at_home.fuel_btu_per_h == in_laboratory.fuel_btu_per_h
     assert home.energy_source is EnergySource.WOOD
-    # The factor belongs to the type, and the stove may be a particular one.
-    assert InstalledWoodStove.from_type(StoveType.CATALYTIC, laboratory) == InstalledWoodStove(laboratory, 0.91)
+    assert home.field_factor < 1
+
+
+def test_certified_stove_is_modeled_at_home_unless_told_otherwise():
+    runs = ([1.0, 3.0], [12.0, 8.0], [0.95, 0.93])
+    home, laboratory = WoodStove.from_certification(*runs), WoodStove.from_certification(*runs, field_factor=1)
+    ratio = home.run_at_burn_rate(2.0).heat_btu_per_h / laboratory.run_at_burn_rate(2.0).heat_btu_per_h
+    assert ratio == pytest.approx(stove.CERTIFIED_FIELD_FACTOR)
 
 
 def test_moisture_and_room_temperature_may_be_arrays():
@@ -155,5 +163,5 @@ def test_moisture_and_room_temperature_may_be_arrays():
     ]
     np.testing.assert_allclose(np.array(together), np.array(alone).T)
     assert all(type(value) is np.ndarray for value in alone[0])
-    with pytest.raises(ValueError, match="moisture of 90% has no heat to spare"):
+    with pytest.raises(ValueError, match="moisture content of 90% is too wet to burn"):
         NONCATALYTIC.run_at_burn_rate(3.0, wood_moisture=[0.2, 0.9])

@@ -1,15 +1,16 @@
-"""Steps one zone of a house through the hours with OCHRE.
+"""Simulates one zone of a house hour by hour in OCHRE.
 
-OCHRE (https://doi.org/10.1016/j.apenergy.2021.116732) divides every wall, floor and ceiling into layers that store
-heat. It traces the sun through each window to the surfaces it strikes, exchanges radiation among the surfaces, and
-models the attic and the basement or crawlspace as spaces of their own. All that this package knows about OCHRE's
-equations is in this module and in birches.house.ochre_model.
+OCHRE (https://doi.org/10.1016/j.apenergy.2021.116732) divides each wall, floor and ceiling into layers that store heat.
+It tracks sunlight through the windows and radiation between surfaces, and models the attic and basement as separate
+spaces.
 
 Typical usage example:
 
   site = Site.from_constant_weather(outdoor_temp_f=20, hour_count=100)
   simulation = ZoneSimulation(zone, air_changes_at_50_pa=9, site=site)
   heat = [simulation.run_hour(setting_f=68) for _ in simulation.index]
+
+Only this module and birches.house.ochre_model deal with OCHRE directly.
 """
 
 import datetime
@@ -32,21 +33,21 @@ from birches.house.ochre_model import (
 )
 from birches.house.weather import SUN_COLUMNS, Site
 
-# Room temperature at which the heat loss is computed, and at which simulations begin.
+# Room temperature for steady heat loss, and at the start of a simulation.
 HELD_ROOM_TEMP_F = 68.0
-# Hours in which run_until_steady steps toward the balance.
+# Maximum number of hours that run_until_steady() simulates.
 SETTLING_STEPS = 12
 
 
 class ZoneSimulation:
-    """A zone that is stepped through the weather hour by hour.
+    """An hourly simulation of one zone.
 
-    Each hour has two halves. begin_hour() takes the gains and says how much heat the thermostat asks for. end_hour()
-    takes the heat that the equipment delivers. A single run_hour() does both for equipment of any size.
+    Call run_hour() once per hour. If the heat output depends on the heating load, split the hour in two: begin_hour()
+    returns the load, and end_hour() takes the heat that your equipment delivers.
 
     Attributes:
         index: Start of each hour.
-        room_temp_f: Current temperature of the rooms.
+        room_temp_f: Current room temperature.
     """
 
     def __init__(
@@ -57,17 +58,17 @@ class ZoneSimulation:
         start: pd.Timestamp | str | None = None,
         end: pd.Timestamp | str | None = None,
     ) -> None:
-        """Creates the zone in balance with the weather at the start, at the usual room temperature.
+        """Creates the simulation. It starts in steady state at 68 F with the first hour of weather.
 
         Args:
             zone: The zone.
-            air_changes_at_50_pa: Its air leakage, such as from Building.compute_air_changes().
-            site: Its weather.
-            start: First hour, or None for that of the weather.
-            end: Last hour, or None for that of the weather.
+            air_changes_at_50_pa: Air leakage (ACH50), such as from Building.compute_air_changes().
+            site: The weather.
+            start: First hour to simulate. None starts with the weather.
+            end: Last hour to simulate. None ends with the weather.
 
         Raises:
-            ValueError: Something about the zone is unknown, or the weather has no hours or lacks values.
+            ValueError: An attribute of the zone is unknown, or the weather is empty or has gaps.
         """
         if unknowns := zone.list_unknowns():
             raise ValueError(f"These attributes of the {zone.name} are unknown: " + ", ".join(unknowns))
@@ -84,11 +85,11 @@ class ZoneSimulation:
         else:
             dark = {f"{name} Irradiance (W)": 0.0 for name in boundaries if name in OUTDOOR_SURFACES}
             weather = weather.assign(**dark)
-        # People are part of the gains given to begin_hour.
+        # Heat from people is part of the gains passed to begin_hour().
         weather["Occupancy (Persons)"] = 0.0
-        # OCHRE leaves out the last hour that it is given.
+        # OCHRE drops the last hour it is given.
         weather = pd.concat([weather, weather.iloc[-1:]])
-        # OCHRE cannot simulate across New Year's Day, and once the sun is known, the date no longer matters.
+        # OCHRE can't simulate across New Year's Day. The date no longer matters once the sunlight has been computed.
         weather.index = pd.date_range("2001-01-01", periods=len(weather), freq="h")
         with tempfile.TemporaryDirectory() as folder:
             self._envelope = Envelope(
@@ -107,7 +108,7 @@ class ZoneSimulation:
                 **write_library(boundaries, pathlib.Path(folder)),
             )
         self._rooms = self._envelope.indoor_zone
-        self._rooms.open_window_area = None  # Nobody opens a window.
+        self._rooms.open_window_area = None  # Windows stay closed.
         self._basement = (
             self._envelope.zones.get("Foundation") if (zone.foundation.kind is FoundationType.HEATED_BASEMENT) else None
         )
@@ -115,7 +116,7 @@ class ZoneSimulation:
 
     @property
     def has_heated_basement(self) -> bool:
-        """Whether part of the heat goes to a basement."""
+        """Whether some of the heat goes to a basement."""
         return self._basement is not None
 
     def begin_hour(
@@ -125,19 +126,20 @@ class ZoneSimulation:
         stove_btu_per_h: float = 0.0,
         radiant_share: float = 0.5,
     ) -> float:
-        """Starts an hour, and computes the heat that a perfect thermostat asks for during it.
+        """Starts an hour and computes its heating load.
 
         Args:
-            setting_f (float): Setting of the thermostat.
-            gain_btu_per_h (float): Heat from people and appliances, given to the air.
-            stove_btu_per_h (float): Heat from a stove.
-            radiant_share (float): Share of the stove heat that is radiated to the walls, floor and furniture.
+            setting_f (float): Thermostat setting.
+            gain_btu_per_h (float): Heat from people and appliances, added to the air.
+            stove_btu_per_h (float): Heat from a wood stove.
+            radiant_share (float): Fraction of the stove's heat that is radiated to the walls, floor and furniture.
 
         Returns:
-            float: Heat in Btu/h that brings the rooms to the setting by the end of the hour. Zero if they need none.
+            float: Heating load: the heat in Btu/h that brings the rooms to the setting by the end of the hour. 0 if
+            they are already warm enough.
 
         Raises:
-            ValueError: The weather has no more hours.
+            ValueError: There is no weather left.
         """
         if not self._hours_left:
             raise ValueError(f"The weather ends after {len(self.index)} hours.")
@@ -148,7 +150,7 @@ class ZoneSimulation:
         radiant_w = stove_btu_per_h * radiant_share * W_PER_BTU_PER_H
         inputs[rooms.h_idx] += (gain_btu_per_h + stove_btu_per_h) * W_PER_BTU_PER_H - radiant_w
         if radiant_w:
-            # As OCHRE does for sunlight: each surface absorbs its share, and passes part of it on to the air.
+            # Same as OCHRE does for sunlight: each surface absorbs its share and passes some of it on to the air.
             for surface in rooms.surfaces:
                 absorbed_w = radiant_w * surface.window_view_factor
                 if surface.h_idx is not None and surface.t_idx is not None:
@@ -164,13 +166,13 @@ class ZoneSimulation:
         return max(0.0, float(needed_w) / W_PER_BTU_PER_H)
 
     def end_hour(self, heat_btu_per_h: float) -> float:
-        """Ends the hour with the given heat.
+        """Finishes the hour with the heat that was delivered.
 
         Args:
-            heat_btu_per_h (float): Average heat from the equipment during the hour.
+            heat_btu_per_h (float): Average heat output of the equipment during the hour.
 
         Returns:
-            float: Temperature of the rooms at the end of the hour, in F.
+            float: Room temperature at the end of the hour, in F.
         """
         heat_w = heat_btu_per_h * W_PER_BTU_PER_H
         if self._basement:
@@ -191,17 +193,17 @@ class ZoneSimulation:
         stove_btu_per_h: float = 0.0,
         radiant_share: float = 0.5,
     ) -> float:
-        """Advances one hour.
+        """Simulates one hour.
 
         Args:
-            heat_btu_per_h (float | None): Heat to supply. None supplies all that the thermostat asks for.
-            setting_f (float): Setting of the thermostat.
-            gain_btu_per_h (float): Heat from people and appliances, given to the air.
-            stove_btu_per_h (float): Heat from a stove.
-            radiant_share (float): Share of the stove heat that is radiated to the walls, floor and furniture.
+            heat_btu_per_h (float | None): Heat to deliver. None delivers the full heating load.
+            setting_f (float): Thermostat setting.
+            gain_btu_per_h (float): Heat from people and appliances, added to the air.
+            stove_btu_per_h (float): Heat from a wood stove.
+            radiant_share (float): Fraction of the stove's heat that is radiated to the walls, floor and furniture.
 
         Returns:
-            float: Heat supplied, in Btu/h.
+            float: Heat delivered, in Btu/h.
         """
         needed = self.begin_hour(setting_f, gain_btu_per_h, stove_btu_per_h, radiant_share)
         heat = needed if heat_btu_per_h is None else heat_btu_per_h
@@ -209,13 +211,13 @@ class ZoneSimulation:
         return heat
 
     def run_until_steady(self) -> float:
-        """Brings the zone at 68 F in balance with the current weather.
+        """Brings the zone to steady state at 68 F with the current weather.
 
-        Within an hour OCHRE's equations are linear, so its steady state can be solved for. Radiation and air leakage
-        depend on that state, so the hour is repeated until nothing changes.
+        OCHRE's equations are linear within an hour, so the steady state can be solved directly. Radiation and air
+        leakage depend on the result, so the hour is repeated until nothing changes.
 
         Returns:
-            float: Heat in Btu/h that holds the zone there.
+            float: Heating load at steady state, in Btu/h.
         """
         envelope, rooms = self._envelope, self._rooms
         heat_share = np.zeros(envelope.nu)
@@ -232,7 +234,8 @@ class ZoneSimulation:
         for _ in range(SETTLING_STEPS):
             heat = self.run_hour()
             target = np.append(envelope.B @ envelope.inputs, fahrenheit_to_celsius(HELD_ROOM_TEMP_F))
-            # Halfway, because the attic of a wide house without insulation would otherwise swing ever more.
+            # Move only halfway, because the attic temperature of a wide, uninsulated house would otherwise oscillate
+            # and diverge.
             envelope.next_states = (envelope.states + np.linalg.solve(system, target)[:count]) / 2
             envelope.next_outputs = envelope.C @ envelope.next_states + envelope.D @ envelope.inputs
             envelope.update_results()
@@ -241,7 +244,7 @@ class ZoneSimulation:
         return heat
 
     def compute_air_leakage(self) -> float:
-        """Computes the heat lost with leaking air in the last hour.
+        """Computes the heat loss from air leakage in the last hour.
 
         Returns:
             float: Heat loss in Btu/h.
@@ -249,10 +252,10 @@ class ZoneSimulation:
         return -float(self._rooms.inf_heat) / W_PER_BTU_PER_H
 
     def compute_conduction(self) -> dict[str, float]:
-        """Computes the heat that flows from the rooms into the inner layers of each surface.
+        """Computes the heat flow from the rooms into each surface in the last hour.
 
         Returns:
-            dict[str, float]: Heat flow in Btu/h, by OCHRE's name of the surface.
+            dict[str, float]: Heat flow in Btu/h, by OCHRE's name for the surface.
         """
         states = self._envelope.get_states()
         flows = {}

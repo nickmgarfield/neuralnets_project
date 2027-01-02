@@ -1,4 +1,4 @@
-"""Runs simulations on all processor cores."""
+"""Runs simulations in parallel on all CPU cores."""
 
 import atexit
 import concurrent.futures
@@ -16,27 +16,27 @@ def _limit_threads() -> None:
 
 @functools.cache
 def _create_pool() -> concurrent.futures.ProcessPoolExecutor:
-    # Plain forks of a program with threads can hang.
+    # Forking a process that has threads can deadlock.
     method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
     context = multiprocessing.get_context(method)
     if method == "forkserver":
         context.set_forkserver_preload(["birches.house.simulation"])
-    # One process on each core is enough. NumPy would otherwise start threads for every core in each of them.
+    # Limit NumPy to one thread per process, because there is already one process per core.
     pool = concurrent.futures.ProcessPoolExecutor(os.cpu_count(), mp_context=context, initializer=_limit_threads)
     atexit.register(pool.shutdown)
     return pool
 
 
 def run_in_parallel(function: Callable, cases: list[tuple], chunk_size: int = 1) -> list:
-    """Calls a function with each set of arguments, sharing the work among processes.
+    """Calls a function with many sets of arguments, in parallel.
 
-    A single case runs in the current process, and so does a call from within one of the extra processes. The function
-    must be importable, so it cannot be a lambda. A script that gets here needs the usual `if __name__ == "__main__":`.
+    Scripts that use this need the usual `if __name__ == "__main__":` guard. A single case, or a call from inside a
+    worker process, runs in the current process.
 
     Args:
-        function (Callable): The function to call.
+        function (Callable): The function to call. It must be importable, so a lambda won't work.
         cases (list[tuple]): The arguments of each call.
-        chunk_size (int): Number of calls that a process takes on at a time.
+        chunk_size (int): Number of calls sent to a process at a time.
 
     Returns:
         list: The results, in the order of the cases.

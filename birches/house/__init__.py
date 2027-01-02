@@ -1,15 +1,19 @@
-"""Houses: their description, their heat loss and their simulation. See docs/house-model.md.
+"""House descriptions, heat loss and hourly simulation. See docs/house-model.md.
 
-  building         Building and its parts, which describe a house whether or not everything about it is known.
-  geometry         Areas of its walls, windows, roof and foundation.
-  weather          Site, the weather around it.
-  simulation       HouseSimulation, which steps a house and its heaters through the hours.
-  zone_simulation  ZoneSimulation, which does so for one zone.
-  heat_loss        Its steady heat loss.
-  ochre_model      Translation of a zone into the terms of OCHRE, which simulates it.
-  ochre_loader     Import of OCHRE.
+  building         Building, which describes a house: its dimensions, walls, windows, attic and foundation.
+  insulation       Insulation types and their R-values.
+  windows          Window types, with and without storm windows.
+  air_leakage      Converts leakage areas to blower door airflow.
+  geometry         Surface areas of a house.
+  heat_loss        Steady heat loss of a house, by component.
+  weather          Site, the hourly weather at a house.
+  simulation       HouseSimulation, which simulates a house and its heaters hour by hour.
+  zone_simulation  ZoneSimulation, which simulates a single zone.
+  ochre_model      Translates a house into inputs for OCHRE.
+  ochre_loader     Imports OCHRE.
 
-All but the first two need the extra "house". They are loaded when first used, because OCHRE takes a second to import.
+Everything from heat_loss down needs OCHRE. Install it with `pip install "birches[house]"`. These modules load on first
+use, because importing OCHRE takes a second.
 """
 
 import importlib
@@ -24,11 +28,13 @@ from birches.house.building import (
     OpeningType,
     Side,
     UnlistedWindows,
-    WallConstruction,
-    WindowType,
+    Wall,
+    WallSection,
     Zone,
 )
 from birches.house.geometry import SurfaceAreas, compute_surface_areas
+from birches.house.insulation import R_PER_IN, Insulation, compute_insulation_r
+from birches.house.windows import DoublePane, ExteriorStorm, InteriorStorm, RatedWindow, SinglePane, TriplePane
 
 _SIMULATOR_MODULES = {
     "ZoneLoss": "heat_loss",
@@ -43,26 +49,36 @@ _SIMULATOR_MODULES = {
 __all__ = [
     "AtticConstruction",
     "Building",
+    "DoublePane",
+    "ExteriorStorm",
     "FoundationConstruction",
     "FoundationType",
     "HouseResult",
     "HouseSimulation",
+    "Insulation",
+    "InteriorStorm",
     "Opening",
     "OpeningType",
+    "R_PER_IN",
+    "RatedWindow",
     "Side",
+    "SinglePane",
     "Site",
     "SurfaceAreas",
+    "TriplePane",
     "UnlistedWindows",
-    "WallConstruction",
-    "WindowType",
+    "Wall",
+    "WallSection",
     "Zone",
     "ZoneLoss",
     "ZoneSimulation",
     "compute_buildings_ua",
+    "compute_insulation_r",
     "compute_surface_areas",
     "compute_zone_loss",
 ]
-# `from birches.house import *` asks for every name here, so those that need OCHRE are left out where it is missing.
+# `from birches.house import *` imports every name in this list, so leave out those that need OCHRE if it isn't
+# installed.
 if importlib.util.find_spec("ochre") is None:
     __all__ = [name for name in __all__ if name not in _SIMULATOR_MODULES]
 
@@ -70,7 +86,7 @@ if importlib.util.find_spec("ochre") is None:
 def __getattr__(name: str) -> object:
     if name not in _SIMULATOR_MODULES:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    importlib.import_module("birches.house.ochre_loader")  # Explains what to install if OCHRE is missing.
+    importlib.import_module("birches.house.ochre_loader")  # Says what to install if OCHRE is missing.
     return getattr(importlib.import_module(f"birches.house.{_SIMULATOR_MODULES[name]}"), name)
 
 

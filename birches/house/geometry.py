@@ -1,6 +1,4 @@
-"""Areas of the surfaces of a zone, from its dimensions.
-
-This is the shape of the house alone, without its insulation. The house simulator is not needed for it.
+"""Surface areas of a house, computed from its dimensions.
 
 Typical usage example:
 
@@ -12,31 +10,32 @@ import math
 from typing import NamedTuple
 
 from birches.common.checks import get_known
-from birches.house.building import FoundationType, OpeningType, Side, WindowType, Zone
+from birches.house.building import FoundationType, OpeningType, Side, Zone
+from birches.house.windows import Glazing
 
-# ASSUMED: pitch of the roof.
+# ASSUMED: roof pitch.
 ROOF_PITCH_DEG = 35.0
 
 
 class SurfaceAreas(NamedTuple):
-    """Surfaces of a zone.
+    """Surface areas of a zone.
 
     Attributes:
-        walls_ft2: Outdoor walls without their windows and doors.
-        windows_by_side_ft2: Windows on each side. Those whose side is unknown count as spread over all sides.
-        windows_by_glazing_ft2: The same windows by their kind or U-value, or None where that is unknown.
-        doors_ft2: Outdoor doors.
-        shared_wall_ft2: Wall between this zone and a heated neighbor.
-        ceiling_ft2: Ceiling below the attic, as large as the lowest floor.
+        walls_ft2: Exterior walls, without windows and doors.
+        windows_by_side_ft2: Windows on each side. Windows with an unknown side are spread evenly over all sides.
+        windows_by_glazing_ft2: The same windows by window type. None is the key for windows of unknown type.
+        doors_ft2: Exterior doors.
+        shared_wall_ft2: Wall shared with another heated zone.
+        ceiling_ft2: Ceiling below the attic.
         roof_ft2: Both slopes of the roof.
-        gables_ft2: Both end walls of the attic.
-        foundation_wall_ft2: Foundation wall below the ground. Zero for a slab.
-        rim_ft2: Foundation wall and edge of the floor framing above the ground. Zero for a slab.
+        gables_ft2: Both gable ends of the attic.
+        foundation_wall_ft2: Foundation wall below the ground. 0 for a slab.
+        rim_ft2: Exposed foundation wall and rim joist above the ground. 0 for a slab.
     """
 
     walls_ft2: float
     windows_by_side_ft2: dict[Side, float]
-    windows_by_glazing_ft2: tuple[tuple[WindowType | float | None, float], ...]
+    windows_by_glazing_ft2: tuple[tuple[Glazing | None, float], ...]
     doors_ft2: float
     shared_wall_ft2: float
     ceiling_ft2: float
@@ -47,15 +46,15 @@ class SurfaceAreas(NamedTuple):
 
     @property
     def windows_ft2(self) -> float:
-        """All windows together."""
+        """Total window area."""
         return sum(self.windows_by_side_ft2.values())
 
 
 def compute_attic_height(zone: Zone) -> float:
-    """Computes the height of the attic at the ridge, which runs along the longer side.
+    """Computes the height of the attic at the ridge. The ridge runs along the longer side of the zone.
 
     Args:
-        zone (Zone): The zone, whose width and length must be known.
+        zone (Zone): The zone. Its width_ft and length_ft must be known.
 
     Returns:
         float: Height in feet.
@@ -64,17 +63,17 @@ def compute_attic_height(zone: Zone) -> float:
 
 
 def compute_surface_areas(zone: Zone) -> SurfaceAreas:
-    """Computes the areas of the surfaces of a zone.
+    """Computes the surface areas of a zone.
 
     Args:
-        zone (Zone): The zone. What its areas depend on must be known.
+        zone (Zone): The zone. Its dimensions must be known.
 
     Returns:
         SurfaceAreas: The areas.
 
     Raises:
-        ValueError: A dimension is unknown, the windows and doors are larger than the walls, or more of the shared wall
-            rises above the neighbor than there is.
+        ValueError: A dimension is unknown, the windows and doors are larger than the walls, or wall_above_neighbor_ft2
+            is larger than the shared wall.
 
     Example:
         >>> from birches.house import FoundationConstruction

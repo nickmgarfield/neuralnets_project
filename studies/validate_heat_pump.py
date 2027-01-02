@@ -110,7 +110,7 @@ def _select_rating_tests(tests: pd.DataFrame) -> pd.DataFrame:
 
 
 def _compute_machine_learning_errors(training_tests: pd.DataFrame, new_tests: pd.DataFrame) -> np.ndarray:
-    """Predicts COP with a Gaussian process, which knows no physics."""
+    """Predicts COP with a Gaussian process, as a comparison with no physics in it."""
 
     def get_features(tests):
         # Scaled so that a change of 1 matters about equally in each.
@@ -207,7 +207,7 @@ def compute_marsik_errors() -> np.ndarray:
     """
     measurements = _load_marsik_measurements()
     # A nominal heat of 1 makes heat output equal to the load fraction.
-    predicted_cop = HeatPump(nominal_heat_btu_per_h=1.0).compute_steady_cop(
+    predicted_cop = HeatPump(1.0, system_type=None).compute_steady_cop(
         measurements["load_fraction"].to_numpy(), outdoor_temp_f=measurements["outdoor_temp_f"].to_numpy()
     )
     return np.log(predicted_cop / measurements["cop"].to_numpy())

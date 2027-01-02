@@ -13,9 +13,11 @@ from birches import (
     EnergySource,
     Furnace,
     HeaterGroup,
+    HeaterOnBackup,
     HeatPump,
-    InstalledHeatPump,
+    HeatPumpSystemType,
     OilBoiler,
+    StoveType,
     WoodStove,
     compute_emissions,
 )
@@ -28,12 +30,15 @@ from birches.house import (
     FoundationType,
     Opening,
     OpeningType,
+    RatedWindow,
+    SinglePane,
     UnlistedWindows,
-    WallConstruction,
+    Wall,
+    WallSection,
     Zone,
 )
 
-HEAT_PUMP = HeatPump(20_000)
+HEAT_PUMP = HeatPump(20_000, system_type=None)
 NAN = float("nan")
 RATINGS = {"outdoor_temp_f": [47, 17, 47], "heat_btu_per_h": [20_000, 16_000, 5_000], "cop": [3.4, 2.5, 4.6]}
 BURN_RUNS = {
@@ -46,14 +51,28 @@ BURN_RUNS = {
 @pytest.mark.parametrize(
     ("create", "arguments"),
     [
-        (HeatPump, {"nominal_heat_btu_per_h": NAN}),
-        (HeatPump, {"nominal_heat_btu_per_h": np.inf}),
-        (HeatPump, {"nominal_heat_btu_per_h": 20_000, "idle_power_kw": -0.1}),
-        (HeatPump, {"nominal_heat_btu_per_h": 20_000, "top_speed_temps_f": (), "top_speed_fractions": ()}),
-        (HeatPump, {"nominal_heat_btu_per_h": 20_000, "constants": HEAT_PUMP.constants._replace(work_factor=-1)}),
-        (InstalledHeatPump, {"heat_pump": HEAT_PUMP, "field_factor": 0}),
+        (HeatPump, {"system_type": None, "nominal_heat_btu_per_h": NAN}),
+        (HeatPump, {"system_type": None, "nominal_heat_btu_per_h": np.inf}),
+        (HeatPump, {"system_type": None, "nominal_heat_btu_per_h": 20_000, "idle_power_kw": -0.1}),
+        (
+            HeatPump,
+            {"system_type": None, "nominal_heat_btu_per_h": 20_000, "top_speed_temps_f": (), "top_speed_fractions": ()},
+        ),
+        (
+            HeatPump,
+            {
+                "system_type": None,
+                "nominal_heat_btu_per_h": 20_000,
+                "constants": HEAT_PUMP.constants._replace(work_factor=-1),
+            },
+        ),
+        (HeatPump, {"nominal_heat_btu_per_h": 20_000, "system_type": HeatPumpSystemType.DUCTED, "field_factor": 0}),
+        (HeatPump, {"nominal_heat_btu_per_h": 20_000, "system_type": None, "field_factor": 0.8}),
+        (HeatPump, {"nominal_heat_btu_per_h": 20_000, "system_type": "ducted"}),
         (HeaterGroup, {"unit": HEAT_PUMP, "count": NAN}),
         (ElectricHeater, {"max_heat_btu_per_h": -5}),
+        (HeaterOnBackup, {"heater": HEAT_PUMP, "max_power_kw": -1}),
+        (HeaterOnBackup, {"heater": HEAT_PUMP, "max_power_kw": NAN}),
         (OilBoiler, {"nominal_heat_btu_per_h": NAN}),
         (OilBoiler, {"nominal_heat_btu_per_h": 100_000, "water_temp_f": 900}),
         (OilBoiler, {"nominal_heat_btu_per_h": 100_000, "burner_power_kw": -1}),
@@ -68,7 +87,7 @@ BURN_RUNS = {
         (
             WoodStove,
             dict(zip(("flue_leak_lb_per_h", "flue_gas_lb_per_lb"), (-1, -2), strict=True))
-            | {"clean_chemical_loss": 3, "smolder_chemical_loss": 4},
+            | {"clean_chemical_loss": 3, "smolder_chemical_loss": 4, "field_factor": 1},
         ),
         (
             WoodStove,
@@ -77,8 +96,10 @@ BURN_RUNS = {
                 "flue_gas_lb_per_lb": 9,
                 "clean_chemical_loss": 0.6,
                 "smolder_chemical_loss": 0.6,
+                "field_factor": 1,
             },
         ),
+        (WoodStove.from_type, {"stove_type": StoveType.NONCATALYTIC, "field_factor": 0}),
         (DuctSystem, {"supply_area_ft2": 100, "return_area_ft2": 50, "bare_duct_r": 0}),
         (DuctSystem, {"supply_area_ft2": 100, "return_area_ft2": 50, "insulation_effectiveness": 2}),
         (DuctSystem.from_house, {"floor_area_ft2": -1600}),
@@ -88,9 +109,17 @@ BURN_RUNS = {
         (Zone, {"name": "a", "width_ft": -10, "length_ft": 5}),
         (Zone, {"name": "a", "width_ft": 20, "length_ft": 30, "shared_wall_ft": 101}),
         (Zone, {"name": "a", "stories": 0}),
-        (Zone, {"name": "a", "glazing": -0.3}),
-        (WallConstruction, {"cavity_r": -13}),
-        (WallConstruction, {"stud_depth_in": 0}),
+        (Zone, {"name": "a", "glazing": 0.3}),
+        (WallSection, {"cavity_r": -13}),
+        (WallSection, {"stud_depth_in": 0}),
+        (Wall, {"area_share": 0}),
+        (Wall, {"area_share": 1.2}),
+        (Zone, {"name": "house", "walls": (Wall(area_share=0.6), Wall(area_share=0.6))}),
+        (Zone, {"name": "house", "walls": ()}),
+        (RatedWindow, {"rated_u_factor": -0.3}),
+        (RatedWindow, {"rated_u_factor": 0.3, "rated_solar_heat_gain": 1.3}),
+        (RatedWindow, {"rated_u_factor": 0.3, "rated_air_leakage_cfm_per_ft2": -1}),
+        (SinglePane, {"storm": True}),
         (AtticConstruction, {"insulation_r": NAN}),
         (FoundationConstruction, {"kind": FoundationType.SLAB, "depth_ft": -2}),
         (Opening, {"kind": OpeningType.WINDOW, "width_ft": -3, "height_ft": 4}),
@@ -151,7 +180,7 @@ def test_impossible_amounts_have_no_emissions():
         ({"heat_btu_per_h": [20_000, 160_000, 5_000]}, "3 times the nominal heat"),
         ({"speed": [1.0, -1.0, 0.2]}, "speed"),
         ({"max_heat_btu_per_h": [20_000]}, "together"),
-        ({"max_heat_outdoor_temp_f": [5, 5], "max_heat_btu_per_h": [14_000, 13_000]}, "only one"),
+        ({"max_heat_outdoor_temp_f": [5, 5], "max_heat_btu_per_h": [14_000, 13_000]}, "repeat a temperature"),
         ({"max_heat_outdoor_temp_f": [5], "max_heat_btu_per_h": [0]}, "positive"),
     ],
 )

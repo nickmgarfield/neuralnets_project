@@ -1,4 +1,4 @@
-"""Imports the parts of OCHRE that are used here, and explains what to install if it is missing."""
+"""Imports OCHRE, and explains how to install it if it is missing."""
 
 import contextlib
 import importlib.util
@@ -11,9 +11,10 @@ __all__ = ["Envelope", "envelope_utils", "load_csv"]
 
 @contextlib.contextmanager
 def _replace_missing_tkinter() -> Iterator[None]:
-    """Lets OCHRE be imported without tkinter, which it needs only for windows that nobody opens here.
+    """Lets OCHRE load on systems without tkinter.
 
-    The substitute is removed again, because other libraries take any module of that name for the real one.
+    OCHRE imports tkinter for a graphical interface that birches never opens. The placeholder is removed afterwards, so
+    that other libraries don't mistake it for the real one.
     """
     if importlib.util.find_spec("tkinter") is not None:
         yield

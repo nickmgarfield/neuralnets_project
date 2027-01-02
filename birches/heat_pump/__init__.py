@@ -1,13 +1,13 @@
-"""Heat pumps, in the laboratory and as installed in homes.
+"""Air-source heat pumps.
 
-laboratory   HeatPump, as measured in laboratories. See docs/heat-pump-model.md.
-installed    InstalledHeatPump, which corrects it for real homes. See docs/installed-heat-pump-model.md.
-cycle        The refrigeration cycle inside both.
-refrigerant  Properties of R-410A.
+heat_pump      HeatPump, in a home or a laboratory. See docs/heat-pump-model.md.
+field_factors  COP in real homes compared with the laboratory. See docs/installed-heat-pump-model.md.
+cycle          The refrigeration cycle.
+refrigerant    Properties of R-410A.
 """
 
 from birches.heat_pump.cycle import HeatPumpConstants
-from birches.heat_pump.installed import HeatPumpSystemType, InstalledHeatPump
-from birches.heat_pump.laboratory import HeatPump
+from birches.heat_pump.field_factors import HeatPumpSystemType, compute_field_factor
+from birches.heat_pump.heat_pump import HeatPump
 
-__all__ = ["HeatPump", "HeatPumpConstants", "HeatPumpSystemType", "InstalledHeatPump"]
+__all__ = ["HeatPump", "HeatPumpConstants", "HeatPumpSystemType", "compute_field_factor"]

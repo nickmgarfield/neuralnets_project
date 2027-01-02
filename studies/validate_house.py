@@ -1,11 +1,12 @@
-"""Compares the simulated house with measurements of real ones.
+"""Tests the house model against measured heat loss and air leakage.
 
 Running `python -m studies.validate_house` prints the results. It takes a few seconds. Errors are predicted less
 measured, as a percentage of measured.
 
-The measurements are of houses that were heated by known amounts of electricity (envelope_houses.csv), and of the air
-exchange of ten homes (envelope_infiltration.csv). The mobile home in the first file is left out, because OCHRE has no
-assemblies like its thin walls and floor.
+envelope_houses.csv has the heat loss of houses heated by metered electricity, and envelope_infiltration.csv has the air
+exchange of ten homes. The mobile home in the first file is left out, because OCHRE has no assemblies like its thin
+walls
+and floor.
 """
 
 import numpy as np
@@ -15,19 +16,22 @@ from birches.common.units import AIR_CAPACITY_BTU_PER_H_PER_F_PER_CFM
 from birches.house import (
     AtticConstruction,
     Building,
+    DoublePane,
+    ExteriorStorm,
     FoundationConstruction,
     FoundationType,
     Opening,
     OpeningType,
+    RatedWindow,
+    SinglePane,
     Site,
     UnlistedWindows,
-    WallConstruction,
-    WindowType,
+    Wall,
+    WallSection,
     Zone,
     ZoneSimulation,
     compute_buildings_ua,
 )
-from birches.house.building import WINDOW_U_VALUES
 from birches.house.zone_simulation import HELD_ROOM_TEMP_F
 from studies import load_table
 
@@ -38,13 +42,13 @@ _NO_UNLISTED_WINDOWS = UnlistedWindows(window_share=0.0)
 def _create_openings(window_ft2: float, window_u: float, door_ft2: float) -> tuple[Opening, ...]:
     """Describes windows and doors by their areas."""
     return (
-        Opening(OpeningType.WINDOW, width_ft=window_ft2, height_ft=1.0, glazing=window_u),
+        Opening(OpeningType.WINDOW, width_ft=window_ft2, height_ft=1.0, glazing=RatedWindow(window_u)),
         Opening(OpeningType.DOOR, width_ft=door_ft2, height_ft=1.0),
     )
 
 
 def create_test_houses() -> dict[tuple[str, str], Building]:
-    """Describes each measured house by the construction that its source gives, without air leakage.
+    """Describes each measured house from its published construction, without air leakage.
 
     Returns:
         dict[tuple[str, str], Building]: The buildings by source and house.
@@ -52,17 +56,17 @@ def create_test_houses() -> dict[tuple[str, str], Building]:
     houses = {}
     # A one-story house near Washington, partly over a crawlspace and partly over a basement.
     for stage, window_u, wall_r, attic_r, crawlspace_floor_r, basement_floor_r in (
-        ("original", WINDOW_U_VALUES[WindowType.SINGLE], 0, 10.8, 0, 0),
-        ("storm windows", WINDOW_U_VALUES[WindowType.SINGLE_WITH_STORM], 0, 10.8, 0, 10.8),
-        ("storm windows and insulation", WINDOW_U_VALUES[WindowType.SINGLE_WITH_STORM], 12.7, 31.6, 18.5, 10.8),
+        ("original", SinglePane().u_factor, 0, 10.8, 0, 0),
+        ("storm windows", SinglePane(storm=ExteriorStorm()).u_factor, 0, 10.8, 0, 10.8),
+        ("storm windows and insulation", SinglePane(storm=ExteriorStorm()).u_factor, 12.7, 31.6, 18.5, 10.8),
     ):
         # The picture windows had double panes.
-        mean_u = (228 * window_u + 80 * WINDOW_U_VALUES[WindowType.DOUBLE]) / 308
+        mean_u = (228 * window_u + 80 * DoublePane().u_factor) / 308
         zones = [
             Zone(
                 name=kind.value, width_ft=26.6, length_ft=length_ft, stories=1, ceiling_height_ft=8.0,
-                shared_wall_ft=26.6, walls=WallConstruction(wall_r, 3.5), attic=AtticConstruction(attic_r),
-                foundation=FoundationConstruction(kind, 1.0, depth_ft, 0, floor_r), glazing=mean_u,
+                shared_wall_ft=26.6, walls=(Wall(WallSection(wall_r, 3.5)),), attic=AtticConstruction(attic_r),
+                foundation=FoundationConstruction(kind, 1.0, depth_ft, 0, floor_r), glazing=RatedWindow(mean_u),
                 openings=_create_openings(308 / 2, mean_u, 91.5 / 2), unlisted_windows=_NO_UNLISTED_WINDOWS,
             )
             for kind, length_ft, depth_ft, floor_r in (
@@ -80,9 +84,10 @@ def create_test_houses() -> dict[tuple[str, str], Building]:
     ):
         zone = Zone(
             name=name, width_ft=27.33, length_ft=44, stories=1, ceiling_height_ft=7.9,
-            walls=WallConstruction(wall_r, 3.5, foam_r), attic=AtticConstruction(attic_r),
+            walls=(Wall(WallSection(wall_r, 3.5, foam_r)),), attic=AtticConstruction(attic_r),
             foundation=FoundationConstruction(FoundationType.VENTED_CRAWLSPACE, 2.0, 0.5, 0, floor_r),
-            glazing=window_u, openings=_create_openings(118, window_u, 40), unlisted_windows=_NO_UNLISTED_WINDOWS,
+            glazing=RatedWindow(window_u), openings=_create_openings(118, window_u, 40),
+            unlisted_windows=_NO_UNLISTED_WINDOWS,
         )  # fmt: skip
         houses["hud", name] = Building((zone,), air_changes_at_50_pa=0.0)
     return houses
@@ -91,8 +96,9 @@ def create_test_houses() -> dict[tuple[str, str], Building]:
 def compare_houses() -> pd.DataFrame:
     """Compares the predicted and measured heat loss of whole houses.
 
-    Where the measured heat loss includes air leakage, the measured rate of it is added to the prediction. The
-    comparison thus tests the walls, ceilings, windows and floors.
+    This tests the walls, ceilings, windows and floors. Where the measured heat loss includes air leakage, the measured
+    air
+    leakage is added to the prediction.
 
     Returns:
         pd.DataFrame: Heat loss in Btu/h per F and the error in percent, for each house.
@@ -121,10 +127,11 @@ def compare_air_leakage() -> pd.DataFrame:
         side_ft = np.sqrt(home.volume_ft3 / stories / ceiling_height_ft)
         zone = Zone(
             name="home", width_ft=side_ft, length_ft=side_ft, stories=stories, ceiling_height_ft=ceiling_height_ft,
-            walls=WallConstruction(11, 3.5), attic=AtticConstruction(30), glazing=WindowType.DOUBLE,
+            walls=(Wall(WallSection(11, 3.5)),), attic=AtticConstruction(30), glazing=DoublePane(),
             foundation=FoundationConstruction(FoundationType.UNHEATED_BASEMENT, 1.0, 6.0, 0, 0),
         )  # fmt: skip
-        # The flow depends on the difference in temperature, so a house at 68 F serves for one at another temperature.
+        # Air leakage depends on the difference between indoor and outdoor temperature, so each test is run at 68 F
+        # indoors with the same difference.
         outdoor_temp_f = HELD_ROOM_TEMP_F - (home.indoor_temp_f - home.outdoor_temp_f)
         site = Site.from_constant_weather(outdoor_temp_f, home.wind_mph, hour_count=30)
         simulation = ZoneSimulation(zone, 60 * home.cfm50 / zone.volume_ft3, site)
@@ -139,7 +146,7 @@ def compare_air_leakage() -> pd.DataFrame:
 
 
 def summarize(errors_pct: pd.Series) -> str:
-    """Writes the mean size of errors and their mean.
+    """Formats the mean absolute error and the mean error.
 
     Args:
         errors_pct (pd.Series): Errors in percent.

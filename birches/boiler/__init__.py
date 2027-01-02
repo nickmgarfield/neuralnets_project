@@ -1,6 +1,6 @@
-"""Boilers that supply hot water to baseboards or radiators.
+"""Oil, propane and natural gas boilers.
 
-base        Boiler, with what all kinds share: idle losses, hot water, baseboards and electricity.
+base        Boiler, the part of the model that all boilers share.
 oil         OilBoiler. See docs/oil-boiler-model.md.
 condensing  CondensingBoiler, for propane or natural gas. See docs/duct-propane-model.md.
 """

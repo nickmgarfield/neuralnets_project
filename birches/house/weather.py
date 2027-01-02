@@ -1,4 +1,4 @@
-"""Weather and position of a house, in the form that OCHRE expects.
+"""Hourly weather at a house.
 
 Typical usage example:
 
@@ -23,27 +23,27 @@ from birches.common.units import (
     fahrenheit_to_kelvin,
 )
 
-# Conditions of a typical winter day in Maine, for the steady heat loss.
+# Typical winter day in Maine, for steady heat loss.
 OUTDOOR_TEMP_F = 25.0
 WIND_MPH = 7.0
 
 _ATMOSPHERE_KPA = ATMOSPHERE_PSI * PA_PER_PSI / 1000
-# Mass of water vapor over that of as many molecules of dry air.
+# Ratio of the molecular weights of water and dry air.
 _VAPOR_TO_AIR_MASS = 0.622
-# Bone-dry air has no dew point.
+# Lower limit on humidity, because completely dry air has no dew point.
 _LEAST_VAPOR_PSI = 1 / PA_PER_PSI
 
-# Columns that Site.from_weather needs.
+# Columns required by Site.from_weather().
 WEATHER_COLUMNS = ("outdoor_temp_f", "wind_mph", "relative_humidity_percent", "cloud_share")
 SUN_COLUMNS = ("GHI (W/m^2)", "DNI (W/m^2)", "DHI (W/m^2)")
 
 
 class Site(NamedTuple):
-    """Weather and position of the house.
+    """The weather and location of a house, in the format OCHRE reads.
 
     Attributes:
-        weather: Hourly metric weather with the names that OCHRE expects. The index is in UTC.
-        location: Latitude, longitude and the averages that OCHRE uses for the films of air on surfaces.
+        weather: Hourly weather in metric units, with OCHRE's column names and a UTC index.
+        location: Latitude, longitude, and the climate averages OCHRE uses for air films.
     """
 
     weather: pd.DataFrame
@@ -51,26 +51,26 @@ class Site(NamedTuple):
 
     @classmethod
     def from_weather(cls, hours: pd.DataFrame, latitude: float, longitude: float) -> "Site":
-        """Turns hourly observations into weather for OCHRE.
+        """Creates a site from hourly weather observations.
 
-        The sun and the sky are estimated from the cloud cover, because weather stations rarely measure them. The
-        clear-sky strength and its dimming by clouds are those of Kasten and Czeplak, and the split into direct and
-        diffuse light is that of Erbs. The sky temperature is that of EnergyPlus.
+        Few weather stations measure sunlight, so it is estimated from cloud cover if you don't provide it. Global
+        sunlight follows Kasten and Czeplak, the split into direct and diffuse light follows Erbs, and the sky
+        temperature follows EnergyPlus.
 
         Args:
-            hours (pd.DataFrame): Hourly weather, indexed by the start of each hour. Times without a time zone are taken
-                as UTC, and others are converted to it. The columns are outdoor_temp_f, wind_mph,
-                relative_humidity_percent and cloud_share, the share of the sky that is covered. The soil temperature
-                follows from the seasons in it, so a year or more is best. If the sun was measured, sun_global_w_per_m2,
-                sun_direct_w_per_m2 and sun_diffuse_w_per_m2 replace the estimate.
+            hours (pd.DataFrame): Hourly weather, indexed by the start of each hour. Required columns are
+                outdoor_temp_f, wind_mph, relative_humidity_percent and cloud_share, the fraction of the sky covered by
+                clouds. If you have measured sunlight, add sun_global_w_per_m2, sun_direct_w_per_m2 and
+                sun_diffuse_w_per_m2. Times without a time zone are read as UTC. Use at least a year of data if you can,
+                because the ground temperature is computed from the seasons.
             latitude (float): Latitude in degrees.
             longitude (float): Longitude in degrees.
 
         Returns:
-            Site: Weather in the form that OCHRE reads.
+            Site: The weather and location.
 
         Raises:
-            ValueError: The index holds no times, or they are not exactly one hour apart.
+            ValueError: The index is not a pandas DatetimeIndex, or its times are not exactly one hour apart.
         """
         hours = _convert_to_utc_hours(hours)
         table = hours[list(WEATHER_COLUMNS)].interpolate(limit_direction="both")
@@ -110,15 +110,15 @@ class Site(NamedTuple):
 
     @classmethod
     def from_constant_weather(cls, outdoor_temp_f: float, wind_mph: float = WIND_MPH, hour_count: int = 500) -> "Site":
-        """Creates unchanging weather without sun, with the soil and the sky as warm as the air.
+        """Creates a site with constant weather and no sun. The ground and sky are at the outdoor temperature.
 
         Args:
             outdoor_temp_f (float): Outdoor temperature.
             wind_mph (float): Wind speed.
-            hour_count (int): Hours of weather to create.
+            hour_count (int): Number of hours.
 
         Returns:
-            Site: Weather in the form that OCHRE reads.
+            Site: The weather and location.
         """
         temp_c = fahrenheit_to_celsius(outdoor_temp_f)
         values = {
@@ -139,7 +139,7 @@ class Site(NamedTuple):
 
 
 def _convert_to_utc_hours(hours: pd.DataFrame) -> pd.DataFrame:
-    """Converts the index to UTC, and refuses one with other steps, which the simulation would take for hours."""
+    """Converts the index to UTC, and checks that it is hourly."""
     if not isinstance(hours.index, pd.DatetimeIndex):
         raise ValueError("The weather needs the start of each hour as its index, as a pandas DatetimeIndex.")
     if hours.index.tz is not None:
@@ -166,7 +166,7 @@ def _create_location(weather: pd.DataFrame, latitude: float, longitude: float) -
 
 
 def _compute_ground_temp_f(temps_f: pd.Series) -> np.ndarray:
-    """Computes the temperature of the soil with the correlation of DOE-2 that OCHRE uses, but without monthly steps."""
+    """Computes the ground temperature with the DOE-2 correlation that OCHRE uses, but without its monthly steps."""
     monthly = temps_f.groupby(temps_f.index.month).mean()
     swing_f = (monthly.max() - monthly.min()) / 2
     beta = math.sqrt(math.pi / (8760 * 0.025)) * 10

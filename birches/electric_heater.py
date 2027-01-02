@@ -12,10 +12,10 @@ from birches.heater import RATING_ROOM_TEMP_F, EnergySource, OperatingPoint
 
 @dataclasses.dataclass(frozen=True)
 class ElectricHeater:
-    """Resistance heaters in the rooms.
+    """Electric resistance heaters, such as baseboards or space heaters.
 
     Attributes:
-        max_heat_btu_per_h: Heat output of all of them together.
+        max_heat_btu_per_h: Combined heating capacity. One kW of heater is 3,412 Btu/h.
 
     Example:
         >>> heater = ElectricHeater(max_heat_btu_per_h=20_000)
@@ -30,20 +30,20 @@ class ElectricHeater:
 
     @property
     def energy_source(self) -> EnergySource:
-        """Main source of energy."""
+        """What the heater runs on."""
         return EnergySource.ELECTRICITY
 
     def compute_max_heat(
         self, outdoor_temp_f: Numbers | None = None, *, room_temp_f: Numbers = RATING_ROOM_TEMP_F
     ) -> np.ndarray:
-        """Computes the most heat the heaters can deliver. The temperatures do not matter.
+        """Computes the heating capacity, which is the same at any temperature.
 
         Args:
             outdoor_temp_f (float | np.ndarray): Outdoor temperature.
-            room_temp_f (float | np.ndarray): Temperature of the rooms.
+            room_temp_f (float | np.ndarray): Room temperature.
 
         Returns:
-            np.ndarray: The most heat in Btu/h, in the shape of the temperatures.
+            np.ndarray: Heating capacity in Btu/h, one value per temperature.
         """
         return np.full(
             np.broadcast_shapes(np.shape(0.0 if outdoor_temp_f is None else outdoor_temp_f), np.shape(room_temp_f)),
@@ -57,20 +57,20 @@ class ElectricHeater:
         outdoor_temp_f: Numbers | None = None,
         room_temp_f: Numbers = RATING_ROOM_TEMP_F,
     ) -> OperatingPoint:
-        """Computes performance while meeting a load.
+        """Computes the heat output and electricity use at a given heating load.
 
         Args:
-            load_btu_per_h (float | np.ndarray): Heat needed by the rooms.
+            load_btu_per_h (float | np.ndarray): Heating load of the rooms.
             outdoor_temp_f (float | np.ndarray): Outdoor temperature.
-            room_temp_f (float | np.ndarray): Temperature of the rooms.
+            room_temp_f (float | np.ndarray): Room temperature.
 
         Returns:
-            OperatingPoint: Heat delivered, electricity used and load left unmet.
+            OperatingPoint: Heat output, electricity use and unmet load.
 
         Raises:
-            ValueError: A load is negative.
+            ValueError: A load is below zero.
         """
-        # The temperatures only give the result its shape.
+        # The temperatures only set the shape of the result.
         load, *_ = broadcast_floats(load_btu_per_h, 0.0 if outdoor_temp_f is None else outdoor_temp_f, room_temp_f)
         if np.any(load < 0):
             raise ValueError("Loads must not be negative.")
@@ -78,3 +78,28 @@ class ElectricHeater:
         return OperatingPoint.from_values(
             heat_btu_per_h=heat, power_kw=heat / BTU_PER_KWH, fuel_btu_per_h=0.0, unmet_load_btu_per_h=load - heat
         )
+
+    def compute_running_power(
+        self,
+        load_btu_per_h: Numbers,
+        *,
+        outdoor_temp_f: Numbers | None = None,
+        room_temp_f: Numbers = RATING_ROOM_TEMP_F,
+    ) -> np.ndarray:
+        """Computes the power draw at a given heating load.
+
+        This equals the average power from run_at_load(). Each room has its own thermostat, so the baseboards don't all
+        run at once.
+
+        Args:
+            load_btu_per_h (float | np.ndarray): Heating load of the rooms.
+            outdoor_temp_f (float | np.ndarray): Outdoor temperature.
+            room_temp_f (float | np.ndarray): Room temperature.
+
+        Returns:
+            np.ndarray: Power draw in kW.
+
+        Raises:
+            ValueError: A load is below zero.
+        """
+        return self.run_at_load(load_btu_per_h, outdoor_temp_f=outdoor_temp_f, room_temp_f=room_temp_f).power_kw

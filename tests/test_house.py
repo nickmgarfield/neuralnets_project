@@ -22,9 +22,11 @@ from birches.house import (
     HouseSimulation,
     Opening,
     OpeningType,
+    RatedWindow,
     Site,
     UnlistedWindows,
-    WallConstruction,
+    Wall,
+    WallSection,
     ZoneSimulation,
     compute_buildings_ua,
     compute_zone_loss,
@@ -56,9 +58,9 @@ def test_better_construction_lowers_its_own_part_of_the_loss():
 
     before = compute(ZONE)
     for part, after in (
-        ("walls", compute(dataclasses.replace(ZONE, walls=dataclasses.replace(ZONE.walls, cavity_r=19)))),
+        ("walls", compute(dataclasses.replace(ZONE, walls=(Wall(WallSection(19, 3.5)),)))),
         ("ceilings", compute(dataclasses.replace(ZONE, attic=dataclasses.replace(ZONE.attic, insulation_r=60)))),
-        ("openings", compute(dataclasses.replace(ZONE, glazing=0.25))),
+        ("openings", compute(dataclasses.replace(ZONE, glazing=RatedWindow(0.25)))),
         ("foundation", compute(dataclasses.replace(ZONE, foundation=dataclasses.replace(ZONE.foundation, wall_r=15)))),
         ("air_leakage", compute(ZONE, LEAKAGE / 2)),
     ):
@@ -101,9 +103,11 @@ def test_zone_names_what_is_unknown():
 
 
 def test_windows_with_their_own_glazing_need_none_from_the_zone():
-    windows = (Opening(OpeningType.WINDOW, 3, 5, count=12, glazing=0.3),)
+    windows = (Opening(OpeningType.WINDOW, 3, 5, count=12, glazing=RatedWindow(0.3)),)
     zone = dataclasses.replace(ZONE, openings=windows, unlisted_windows=UnlistedWindows(), glazing=None)
-    assert compute_zone_loss(zone, LEAKAGE) == compute_zone_loss(dataclasses.replace(zone, glazing=0.3), LEAKAGE)
+    assert compute_zone_loss(zone, LEAKAGE) == compute_zone_loss(
+        dataclasses.replace(zone, glazing=RatedWindow(0.3)), LEAKAGE
+    )
 
 
 def test_results_that_others_share_cannot_be_changed():
@@ -200,7 +204,7 @@ def test_small_heat_pump_lets_the_house_cool():
     building = Building((ZONE,), air_changes_at_50_pa=LEAKAGE)
     results = []
     for size in (12_000, 60_000):
-        heaters = [ZoneHeater(HeatPump(size), [0])]
+        heaters = [ZoneHeater(HeatPump(size, system_type=None), [0])]
         house = HouseSimulation(building, Site.from_constant_weather(0, hour_count=100), heaters=heaters)
         house.warm_up(48)
         results.append(house.run_hours(np.full((1, 24), 68.0)))
@@ -220,7 +224,7 @@ def _compute_part(part, **changes):
 @pytest.mark.parametrize("cavity_r, stud_depth_in, foam_board_r", [(11, 3.5, 0), (13, 3.5, 5), (21, 5.5, 10)])
 def test_every_improvement_of_a_wall_lowers_its_loss(cavity_r, stud_depth_in, foam_board_r):
     def compute(*construction):
-        return _compute_part("walls", walls=WallConstruction(*construction))
+        return _compute_part("walls", walls=(Wall(WallSection(*construction)),))
 
     loss = compute(cavity_r, stud_depth_in, foam_board_r)
     assert compute(cavity_r + 1, stud_depth_in, foam_board_r) < loss
@@ -233,7 +237,7 @@ def test_wall_loss_matches_its_layers():
     studs = 1 / (0.22 / (5.5 * 1.25) + 0.78 / 20)
     expected = ZONE.gross_wall_area_ft2 * 0.85 * (68 - 25) / (3.4 + studs + 20)
     loss = _compute_part(
-        "walls", walls=WallConstruction(20, 5.5, 20), openings=(), unlisted_windows=UnlistedWindows(1.0, 0.15)
+        "walls", walls=(Wall(WallSection(20, 5.5, 20)),), openings=(), unlisted_windows=UnlistedWindows(1.0, 0.15)
     )
     assert loss == pytest.approx(expected, rel=0.05)
 
@@ -351,10 +355,12 @@ def test_running_past_the_end_of_the_weather_is_explained():
 
 def test_heat_pump_is_more_efficient_in_a_cool_house():
     cool, warm = (
-        _run_house((ZONE,), [ZoneHeater(HeatPump(60_000), [0])], setting_f=value, outdoor_temp_f=30.0)
+        _run_house((ZONE,), [ZoneHeater(HeatPump(60_000, system_type=None), [0])], setting_f=value, outdoor_temp_f=30.0)
         for value in (58.0, 72.0)
     )
-    expected = HeatPump(60_000).run_at_load(cool.heat_btu_per_h[0], outdoor_temp_f=30.0, room_temp_f=58.0)
+    expected = HeatPump(60_000, system_type=None).run_at_load(
+        cool.heat_btu_per_h[0], outdoor_temp_f=30.0, room_temp_f=58.0
+    )
     assert cool.equipment.power_kw[0] == pytest.approx(expected.power_kw, rel=0.01)
     assert cool.equipment.cop.mean() > 1.05 * warm.equipment.cop.mean()
 
@@ -362,7 +368,7 @@ def test_heat_pump_is_more_efficient_in_a_cool_house():
 @pytest.mark.parametrize(
     "heater",
     [
-        HeatPump(60_000),
+        HeatPump(60_000, system_type=None),
         OilBoiler(100_000),
         CondensingBoiler(85_000),
         Furnace(60_000, rated_efficiency=0.95, ducts=DuctSystem.from_house(1500)),
@@ -425,7 +431,7 @@ def test_measured_air_leakage():
 def test_wide_leaky_house_without_insulation_settles():
     zone = dataclasses.replace(
         ZONE, width_ft=41, length_ft=99, stories=2, foundation=_create_foundation(FoundationType.HEATED_BASEMENT),
-        walls=WallConstruction(cavity_r=0, stud_depth_in=3.5), attic=AtticConstruction(insulation_r=0),
+        walls=(Wall(WallSection(cavity_r=0, stud_depth_in=3.5)),), attic=AtticConstruction(insulation_r=0),
     )  # fmt: skip
     assert 1_500 < compute_zone_loss(zone, 15.0).total_btu_per_h / 68 < 2_600
 
@@ -442,3 +448,35 @@ from matplotlib import pyplot
 pyplot.figure()
 """
     subprocess.run([sys.executable, "-c", program], check=True, cwd=pathlib.Path(__file__).parents[1])
+
+
+def test_walls_lose_heat_side_by_side():
+    def compute_walls(*walls):
+        return compute_zone_loss(dataclasses.replace(ZONE, walls=walls), LEAKAGE).walls_btu_per_h
+
+    empty, filled = WallSection(0, 3.5), WallSection(13, 3.5)
+    all_empty, all_filled = compute_walls(Wall(empty)), compute_walls(Wall(filled))
+    half = compute_walls(Wall(empty, 0.5), Wall(filled, 0.5))
+    assert half == pytest.approx((all_empty + all_filled) / 2, rel=0.005)
+    # The order does not matter, and neither does splitting a wall in two.
+    assert compute_walls(Wall(filled, 0.5), Wall(empty, 0.5)) == pytest.approx(half, rel=0.005)
+    assert compute_walls(Wall(empty, 0.5), Wall(filled, 0.25), Wall(filled, 0.25)) == pytest.approx(half, rel=0.005)
+    assert compute_walls(Wall(filled, 0.3), Wall(filled, 0.7)) == pytest.approx(all_filled, rel=0.005)
+
+
+def test_rooms_together_lose_what_the_house_loses():
+    house = dataclasses.replace(ZONE, width_ft=28, length_ft=32)
+    room = dataclasses.replace(house, width_ft=14, length_ft=16, shared_wall_ft=30)
+    whole = compute_zone_loss(house, LEAKAGE).total_btu_per_h
+    assert 4 * compute_zone_loss(room, LEAKAGE).total_btu_per_h == pytest.approx(whole, rel=0.03)
+
+
+def test_foam_above_the_ground_saves_less_than_foam_on_the_whole_foundation_wall():
+    def compute_loss(**changes):
+        foundation = dataclasses.replace(ZONE.foundation, **({"wall_r": 0} | changes))
+        return compute_zone_loss(dataclasses.replace(ZONE, foundation=foundation), LEAKAGE).total_btu_per_h
+
+    bare, above, whole = compute_loss(), compute_loss(above_ground_wall_r=10), compute_loss(wall_r=10)
+    assert whole < above < bare
+    assert compute_loss(above_ground_wall_r=0) == bare
+    assert compute_loss(wall_r=10, above_ground_wall_r=10) == whole

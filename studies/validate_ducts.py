@@ -138,7 +138,7 @@ def _run_duct_test(row, **resistances) -> ducts.DuctOperatingPoint:
 
 
 def fit_duct_resistance(benchmarks: pd.DataFrame, tests: pd.DataFrame) -> dict[str, float]:
-    """Fits the resistance of duct walls to the simulated cases and to the average conduction loss in homes.
+    """Fits the R-value of duct walls to the simulated cases and to the average conduction loss in homes.
 
     Args:
         benchmarks (pd.DataFrame): The simulated cases.
@@ -183,7 +183,7 @@ def load_cold_homes() -> pd.DataFrame:
 
 
 def predict_cold_homes(homes: pd.DataFrame, supply_share: float = 0.5, pressure_share: float = 0.5) -> pd.DataFrame:
-    """Predicts the average efficiency of ducts in cold weather. None of these results was used to set the model.
+    """Predicts the average efficiency of ducts in cold weather. These homes were not used in any fit.
 
     Args:
         homes (pd.DataFrame): Average conditions from load_cold_homes.
@@ -358,7 +358,7 @@ def summarize_duct_types(floor_area_ft2: float = 1600.0, outdoor_temp_f: float =
 
 
 def compute_low_airflow_losses(ducts_system: DuctSystem, flow_fractions, outdoor_temp_f: float = 25.0) -> np.ndarray:
-    """Computes how ducts perform with a heat pump that lowers its heat and airflow together.
+    """Computes the efficiency of ducts at part load, when a heat pump lowers its heat output and airflow together.
 
     Args:
         ducts_system (DuctSystem): The ducts.

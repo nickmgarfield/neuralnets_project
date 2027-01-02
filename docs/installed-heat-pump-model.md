@@ -149,7 +149,7 @@ Multi-zone systems varied the most, for reasons that the data don't explain. The
 
 ## Code and data
 
-The model is in `birches/heat_pump/installed.py`, and `python -m studies.validate_installed` reproduces the results. `studies/extract_field_data.py` condenses the published measurements into the tables in `data/`. The Cadmus and NREL measurements are distributed by the US Department of Energy at https://heatpumpdata.energy.gov.
+The factors are in `birches/heat_pump/field_factors.py`, and `python -m studies.validate_installed` reproduces the results. `studies/extract_field_data.py` condenses the published measurements into the tables in `data/`. The Cadmus and NREL measurements are distributed by the US Department of Energy at https://heatpumpdata.energy.gov.
 
 ## References
 

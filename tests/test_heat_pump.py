@@ -8,11 +8,11 @@ import pytest
 
 from birches.common.units import BTU_PER_KWH, FAHRENHEIT_TO_RANKINE
 from birches.heat_pump import HeatPump, cycle, refrigerant
-from birches.heat_pump.laboratory import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD
+from birches.heat_pump.heat_pump import GENERIC_CONSTANTS, GENERIC_LOG_SPREAD
 from studies import calibrate_heat_pump, fit_refrigerant, validate_heat_pump
 
-HEAT_PUMP = HeatPump(nominal_heat_btu_per_h=20_000)
-FROST_FREE_HEAT_PUMP = HeatPump(nominal_heat_btu_per_h=20_000, has_frost_losses=False)
+HEAT_PUMP = HeatPump(20_000, system_type=None)
+FROST_FREE_HEAT_PUMP = HeatPump(20_000, system_type=None, has_frost_losses=False)
 TYPICAL_AIR_CAPACITY_RATE = 0.031
 
 
@@ -165,7 +165,7 @@ def test_cop_improves_with_cooler_room_more_airflow_and_part_load():
 
 def test_calibration_recovers_a_known_unit():
     true_constants = cycle.HeatPumpConstants(0.078, 0.067, 2.0, 0.02, 1.6, 0.8)
-    true_unit = HeatPump(nominal_heat_btu_per_h=20_000, constants=true_constants)
+    true_unit = HeatPump(20_000, system_type=None, constants=true_constants)
     outdoor_temps_f = np.array([47, 47, 17, 17, -4])
     heats_btu_per_h = np.array([20_000, 6_000, 13_000, 6_800, 10_000])
     calibrated = HEAT_PUMP.calibrate_to_tests(
@@ -264,7 +264,7 @@ def test_unit_is_off_below_the_shutoff_temperature():
 )
 def test_invalid_heat_pump_is_rejected(arguments):
     with pytest.raises(ValueError):
-        HeatPump(**arguments)
+        HeatPump(**{"system_type": None} | arguments)
 
 
 def test_invalid_conditions_are_rejected():

@@ -23,7 +23,7 @@ from birches.furnace import DuctLocation, DuctSystem
 from birches.heat_pump import HeatPump, HeatPumpSystemType, refrigerant
 from birches.house import Building, Site, UnlistedWindows, ZoneSimulation
 from birches.house.building import TYPICAL_ZONE
-from birches.stove import InstalledWoodStove, StoveType, WoodStove
+from birches.stove import StoveType, WoodStove
 from studies import (
     calibrate_heat_pump,
     fit_refrigerant,
@@ -189,7 +189,7 @@ def draw_error_by_unit(results: pd.DataFrame) -> None:
 
 def draw_operating_map() -> None:
     """Draws COP against outdoor temperature at three loads."""
-    heat_pump = HeatPump(nominal_heat_btu_per_h=20_000)
+    heat_pump = HeatPump(20_000, system_type=None)
     outdoor_temps_f = np.linspace(-13, 53, 200)
     figure, axes = plt.subplots(figsize=(7, 4))
     for load_btu_per_h, label, color in (
@@ -395,7 +395,7 @@ def draw_losses(summary: pd.DataFrame) -> None:
 def draw_stove_losses() -> None:
     """Draws where the energy in the wood goes at each burn rate."""
     burn_rate = np.linspace(1.0, 9.0, 200)
-    point = WoodStove.from_type(StoveType.NONCATALYTIC).run_at_burn_rate(burn_rate)
+    point = WoodStove.from_type(StoveType.NONCATALYTIC, field_factor=1).run_at_burn_rate(burn_rate)
     figure, axes = plt.subplots(figsize=(7, 4.2))
     parts = (
         (point.efficiency, _BLUE),
@@ -555,7 +555,7 @@ def draw_house_response() -> None:
     )  # fmt: skip
     air_changes = Building((zone,), year_built=1930).compute_air_changes(zone)
     # Two splits of 4 lb an hour, a fifth of which is water.
-    fire = InstalledWoodStove.from_type(StoveType.NONCATALYTIC).run_at_burn_rate(6.4, wood_moisture=0.2).heat_btu_per_h
+    fire = WoodStove.from_type(StoveType.NONCATALYTIC).run_at_burn_rate(6.4, wood_moisture=0.2).heat_btu_per_h
     figure, (coast_axes, fire_axes) = plt.subplots(1, 2, figsize=(9.5, 3.9), sharey=True)
     for axes, outdoor_temp_f, color in ((coast_axes, 10, _BLUE), (coast_axes, 30, _AQUA), (fire_axes, 30, _ORANGE)):
         simulation = ZoneSimulation(zone, air_changes, Site.from_constant_weather(outdoor_temp_f, hour_count=360))

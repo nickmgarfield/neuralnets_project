@@ -8,13 +8,16 @@ import pytest
 from birches.house import (
     AtticConstruction,
     Building,
+    DoublePane,
     FoundationConstruction,
     FoundationType,
     Opening,
     OpeningType,
+    RatedWindow,
     Side,
     UnlistedWindows,
-    WindowType,
+    Wall,
+    WallSection,
     Zone,
     compute_buildings_ua,
 )
@@ -27,12 +30,12 @@ KNOWN = Building(
             name="house",
             foundation=FoundationConstruction(kind=FoundationType.SEALED_CRAWLSPACE, wall_r=13),
             openings=(
-                Opening(OpeningType.WINDOW, 2, 2, count=2, glazing=WindowType.DOUBLE),
+                Opening(OpeningType.WINDOW, 2, 2, count=2, glazing=DoublePane()),
                 Opening(OpeningType.WINDOW, 3, 5, side=Side.NORTH, along_ft=-4.5, bottom_ft=5),
                 Opening(OpeningType.WINDOW, 3, 5, side=Side.NORTH, along_ft=0, bottom_ft=25),
                 Opening(OpeningType.DOOR, 3, 7),
             ),
-            glazing=0.3,
+            glazing=RatedWindow(0.3),
             seen_sides=(Side.NORTH,),
         ),
     ),
@@ -47,7 +50,7 @@ def test_building_survives_being_written_and_read():
 
 def test_awkward_names_and_exact_numbers_survive_a_file(tmp_path):
     zones = (
-        Zone('ell 🏠 "old" \\ part\tone\x7f', glazing=0.285, width_ft=20 / 3, length_ft=1e-5),
+        Zone('ell 🏠 "old" \\ part\tone\x7f', glazing=RatedWindow(0.285), width_ft=20 / 3, length_ft=1e-5),
         Zone("Küche", unlisted_windows=UnlistedWindows(0.125, 1 / 3)),
     )
     building = Building(zones, air_changes_at_50_pa=7.123456789)
@@ -77,8 +80,20 @@ def test_filling_keeps_what_is_known():
     assert full.list_unknowns() == []
     zone = full.zones[0]
     assert zone.foundation.kind is FoundationType.SEALED_CRAWLSPACE and zone.foundation.wall_r == 13
-    assert (zone.glazing, zone.openings) == (0.3, KNOWN.zones[0].openings)
+    assert (zone.glazing, zone.openings) == (RatedWindow(0.3), KNOWN.zones[0].openings)
     assert zone.foundation.floor_height_ft == TYPICAL_ZONE.foundation.floor_height_ft
+
+
+def test_each_wall_is_filled_on_its_own():
+    walls = (Wall(WallSection(cavity_r=0), 0.25), Wall(area_share=0.75))
+    building = Building((Zone("house", walls=walls),))
+    assert "house: walls[1].section.cavity_r" in building.list_unknowns()
+    (typical,) = TYPICAL_ZONE.walls
+    filled = building.fill_with_typical().zones[0].walls
+    assert filled == (Wall(WallSection(0, typical.section.stud_depth_in), 0.25), Wall(typical.section, 0.75))
+    assert Building.from_dict(building.to_dict()) == building
+    with pytest.raises(ValueError, match="house has 2 walls, but the guess has 1"):
+        building.fill_unknowns(Building((TYPICAL_ZONE,)))
 
 
 def test_house_without_a_test_or_an_age_gets_a_typical_age():
@@ -95,11 +110,11 @@ def test_only_what_the_house_needs_must_be_known():
     slab = Zone("a", foundation=FoundationConstruction(FoundationType.SLAB))
     window = Opening(OpeningType.WINDOW, 3, 5)
     unknowns = slab.list_unknowns()
-    assert "foundation.wall_r" in unknowns and "walls.stud_depth_in" in unknowns
+    assert "foundation.wall_r" in unknowns and "walls[0].section.stud_depth_in" in unknowns
     assert not {"foundation.depth_ft", "foundation.floor_height_ft", "glazing"} & set(unknowns)
     # Without its own glazing, a window needs that of the zone. With a place, it might be in the attic.
     assert "glazing" in dataclasses.replace(slab, openings=(window,)).list_unknowns()
-    placed = dataclasses.replace(window, glazing=0.3, side=Side.WEST, along_ft=0, bottom_ft=3)
+    placed = dataclasses.replace(window, glazing=RatedWindow(0.3), side=Side.WEST, along_ft=0, bottom_ft=3)
     placed_unknowns = dataclasses.replace(slab, openings=(placed,)).list_unknowns()
     assert "foundation.floor_height_ft" in placed_unknowns and "glazing" not in placed_unknowns
     basement = Zone("a", foundation=FoundationConstruction(FoundationType.HEATED_BASEMENT))
@@ -149,11 +164,14 @@ def test_newer_and_blower_door_tested_houses_leak_less():
 @pytest.mark.parametrize(
     ("zone", "message"),
     [
-        ({"walls": {"r": 11}}, "has no attribute r"),
+        ({"walls": [{"section": {"r": 11}}]}, "has no attribute r"),
         ({"stories": -1}, "stories cannot be -1"),
         ({"stories": float("nan")}, "stories cannot be nan"),
         ({"stories": True}, "stories cannot be True"),
-        ({"glazing": "triple"}, "must be one of single"),
+        ({"glazing": "triple"}, "one of SinglePane, DoublePane"),
+        ({"glazing": {"type": "QuadPane"}}, "one of SinglePane, DoublePane"),
+        ({"glazing": {"type": "RatedWindow"}}, "lacks an attribute"),
+        ({"walls": [{"area_share": 0.5}]}, "must add up to 1"),
         ({"openings": [{"kind": "window"}]}, "lacks an attribute"),
         ({"openings": [{"kind": "hatch", "width_ft": 2, "height_ft": 2}]}, "must be one of window, door"),
         ({"seen_sides": ["up"]}, "must be one of west, south, east, north"),

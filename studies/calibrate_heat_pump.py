@@ -36,7 +36,7 @@ _POPULATION_PASSES = 3
 
 
 class Population(NamedTuple):
-    """What a group of heat pumps has in common.
+    """Typical constants of a group of heat pumps, and how much they vary between units.
 
     Attributes:
         constants: Median constants.
@@ -84,6 +84,7 @@ def create_heat_pump(unit_tests: pd.DataFrame, constants: HeatPumpConstants) -> 
     unit = unit_tests.iloc[0]
     return HeatPump(
         nominal_heat_btu_per_h=float(unit["nominal_heat_btu_per_h"]),
+        system_type=None,
         full_airflow_cfm=float(unit["full_airflow_cfm"]),
         min_heat_fraction=_NO_CYCLING_HEAT_FRACTION,
         constants=constants,

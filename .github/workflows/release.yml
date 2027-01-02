@@ -30,7 +30,7 @@ jobs:
         run: |
           for package in "$PWD"/dist/*.whl "$PWD"/dist/*.tar.gz; do
             (cd / && uv run --isolated --no-project --with "$package" python -c \
-              "import birches; print(birches.HeatPump(24_000).run_at_load(12_000, outdoor_temp_f=17))")
+              "import birches; print(birches.HeatPump(24_000, None).run_at_load(12_000, outdoor_temp_f=17))")
           done
       - uses: actions/upload-artifact@v7
         with:

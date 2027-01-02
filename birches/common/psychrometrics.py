@@ -1,4 +1,4 @@
-"""Water vapor in air and in flue gas: its pressure when saturated, and the dew point.
+"""Saturation pressure and dew point of water vapor.
 
 Both use the Magnus formula with the constants of Alduchov and Eskridge (1996),
 https://doi.org/10.1175/1520-0450(1996)035<0601:IMFAOS>2.0.CO;2.
@@ -15,10 +15,10 @@ _TEMP_F = 243.04 * 1.8
 
 
 def compute_saturation_pressure(temp_f: Numbers) -> np.ndarray:
-    """Computes the pressure of water vapor that is saturated.
+    """Computes the saturation pressure of water vapor.
 
     Args:
-        temp_f (float | np.ndarray): Temperature of the gas.
+        temp_f (float | np.ndarray): Temperature.
 
     Returns:
         np.ndarray: Pressure in psi.
@@ -32,10 +32,10 @@ def compute_saturation_pressure(temp_f: Numbers) -> np.ndarray:
 
 
 def compute_dew_point(vapor_pressure_psi: Numbers) -> np.ndarray:
-    """Computes the temperature below which water condenses.
+    """Computes the dew point.
 
     Args:
-        vapor_pressure_psi (float | np.ndarray): Pressure of the water vapor alone, above zero.
+        vapor_pressure_psi (float | np.ndarray): Partial pressure of the water vapor. Must be above zero.
 
     Returns:
         np.ndarray: Dew point in F.

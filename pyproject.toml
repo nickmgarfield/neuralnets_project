@@ -1,10 +1,26 @@
 [project]
 name = "birches"
 version = "0.1.0"
-description = "Physics-based models of home heating, tested against published measurements"
+description = "Models of home heating, its emissions and its power outages, tested against published measurements"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "The Birches contributors" }]
+keywords = [
+    "heating", "heat pump", "boiler", "furnace", "wood stove", "building energy", "emissions", "resilience",
+    "power outage",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26.4",
@@ -24,6 +40,9 @@ house = [
 
 [project.urls]
 Repository = "https://github.com/nickmgarfield/birches"
+Documentation = "https://github.com/nickmgarfield/birches/blob/main/birches/README.md"
+Issues = "https://github.com/nickmgarfield/birches/issues"
+Changelog = "https://github.com/nickmgarfield/birches/blob/main/CHANGELOG.md"
 
 # What studies and docs need, and the tools for changing the code. `uv sync` installs both.
 [dependency-groups]

@@ -1,7 +1,8 @@
-"""R-410A properties as polynomials, so the model does not need CoolProp.
+"""Properties of the refrigerant R-410A.
 
-The coefficients in r410a.json, next to this file, were fitted to CoolProp (https://doi.org/10.1021/ie4033999). To
-regenerate them, run `python -m studies.fit_refrigerant` in a clone of the repository.
+They are polynomials fitted to CoolProp (https://doi.org/10.1021/ie4033999), so the library doesn't depend on it. The
+coefficients are in r410a.json. To regenerate them, run `python -m studies.fit_refrigerant` from a clone of the
+repository.
 """
 
 import importlib.resources
@@ -34,7 +35,7 @@ def compute_saturation_pressure(temp_f: Numbers) -> np.ndarray:
     """Computes the saturation pressure.
 
     Args:
-        temp_f (float | np.ndarray): Temperature of the refrigerant.
+        temp_f (float | np.ndarray): Refrigerant temperature.
 
     Returns:
         np.ndarray: Pressure in psi.
@@ -43,10 +44,10 @@ def compute_saturation_pressure(temp_f: Numbers) -> np.ndarray:
 
 
 def compute_suction_density(evaporating_temp_f: Numbers) -> np.ndarray:
-    """Computes the density of the vapor that enters the compressor.
+    """Computes the density of the vapor entering the compressor.
 
     Args:
-        evaporating_temp_f (float | np.ndarray): Temperature at which the refrigerant evaporates.
+        evaporating_temp_f (float | np.ndarray): Evaporating temperature.
 
     Returns:
         np.ndarray: Density in lb/ft3.
@@ -55,10 +56,10 @@ def compute_suction_density(evaporating_temp_f: Numbers) -> np.ndarray:
 
 
 def compute_suction_enthalpy(evaporating_temp_f: Numbers) -> np.ndarray:
-    """Computes the enthalpy of the vapor that enters the compressor.
+    """Computes the enthalpy of the vapor entering the compressor.
 
     Args:
-        evaporating_temp_f (float | np.ndarray): Temperature at which the refrigerant evaporates.
+        evaporating_temp_f (float | np.ndarray): Evaporating temperature.
 
     Returns:
         np.ndarray: Enthalpy in Btu/lb.
@@ -67,10 +68,10 @@ def compute_suction_enthalpy(evaporating_temp_f: Numbers) -> np.ndarray:
 
 
 def compute_liquid_enthalpy(condensing_temp_f: Numbers) -> np.ndarray:
-    """Computes the enthalpy of the liquid that leaves the condenser.
+    """Computes the enthalpy of the liquid leaving the condenser.
 
     Args:
-        condensing_temp_f (float | np.ndarray): Temperature at which the refrigerant condenses.
+        condensing_temp_f (float | np.ndarray): Condensing temperature.
 
     Returns:
         np.ndarray: Enthalpy in Btu/lb.
@@ -79,11 +80,11 @@ def compute_liquid_enthalpy(condensing_temp_f: Numbers) -> np.ndarray:
 
 
 def compute_isentropic_work(evaporating_temp_f: Numbers, condensing_temp_f: Numbers) -> np.ndarray:
-    """Computes the ideal work of compression.
+    """Computes the isentropic work of compression, the least work an ideal compressor would need.
 
     Args:
-        evaporating_temp_f (float | np.ndarray): Temperature at which the refrigerant evaporates.
-        condensing_temp_f (float | np.ndarray): Temperature at which the refrigerant condenses.
+        evaporating_temp_f (float | np.ndarray): Evaporating temperature.
+        condensing_temp_f (float | np.ndarray): Condensing temperature.
 
     Returns:
         np.ndarray: Work in Btu/lb.
@@ -93,14 +94,14 @@ def compute_isentropic_work(evaporating_temp_f: Numbers, condensing_temp_f: Numb
 
 
 def compute_work_terms(evaporating_temp_f: Numbers, condensing_temp_f: Numbers) -> np.ndarray:
-    """Computes the terms of the polynomial for the ideal work: every product of powers up to its order.
+    """Computes the polynomial terms for the isentropic work: each product of powers of the two temperatures.
 
     Args:
-        evaporating_temp_f (float | np.ndarray): Temperature at which the refrigerant evaporates.
-        condensing_temp_f (float | np.ndarray): Temperature at which the refrigerant condenses.
+        evaporating_temp_f (float | np.ndarray): Evaporating temperature.
+        condensing_temp_f (float | np.ndarray): Condensing temperature.
 
     Returns:
-        np.ndarray: The terms, along a last axis of their own.
+        np.ndarray: The terms, along a new last axis.
     """
     evaporating = np.asarray(evaporating_temp_f) / _WORK_TEMP_SCALE_F
     condensing = np.asarray(condensing_temp_f) / _WORK_TEMP_SCALE_F

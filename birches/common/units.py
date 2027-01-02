@@ -1,13 +1,12 @@
 """Unit conversions.
 
-Heat and fuel are in Btu and Btu per hour, electricity in kWh and kW, temperature in degrees Fahrenheit, airflow in
-cubic feet per minute, area in square feet and mass in pounds. Tables transcribed from metric publications keep the
-units of the source, and are converted as they are loaded.
+The library uses Btu and Btu/h for heat and fuel, kWh and kW for electricity, degrees Fahrenheit, cfm for airflow,
+square feet and pounds. Data tables copied from metric publications stay in metric units and are converted when loaded.
 """
 
 from typing import TypeVar
 
-# Whatever arithmetic works on, such as a number, an array or a column of a table.
+# Anything that supports arithmetic, such as a number, an array or a pandas Series.
 _Values = TypeVar("_Values")
 
 BTU_PER_KWH = 3412.14
@@ -25,19 +24,19 @@ M_PER_S_PER_MPH = 0.44704
 
 PA_PER_PSI = 6894.76
 ATMOSPHERE_PSI = 101_325 / PA_PER_PSI
-# Heat transfer coefficients in W/m2 K for each Btu/h ft2 F, and resistances the other way around.
+# W/m2 K per Btu/h ft2 F, for converting U-factors. R-values convert the other way around.
 W_PER_M2_K_PER_BTU_PER_H_PER_FT2_F = 5.678
 
-# Absolute zero is this far below 0 F and 0 C.
+# Offsets from 0 F and 0 C to absolute zero.
 FAHRENHEIT_TO_RANKINE = 459.67
 CELSIUS_TO_KELVIN = 273.15
 
-# Density times specific heat of standard air, in Btu/h per F for each cfm.
+# Density times specific heat of standard air, in Btu/h per F per cfm.
 AIR_CAPACITY_BTU_PER_H_PER_F_PER_CFM = 1.08
 
 
 def celsius_to_fahrenheit(temp_c: _Values) -> _Values:
-    """Converts a temperature from Celsius to Fahrenheit.
+    """Converts Celsius to Fahrenheit.
 
     Args:
         temp_c (float | np.ndarray): Temperature in C.
@@ -53,7 +52,7 @@ def celsius_to_fahrenheit(temp_c: _Values) -> _Values:
 
 
 def fahrenheit_to_celsius(temp_f: _Values) -> _Values:
-    """Converts a temperature from Fahrenheit to Celsius.
+    """Converts Fahrenheit to Celsius.
 
     Args:
         temp_f (float | np.ndarray): Temperature in F.
@@ -69,7 +68,7 @@ def fahrenheit_to_celsius(temp_f: _Values) -> _Values:
 
 
 def fahrenheit_to_kelvin(temp_f: _Values) -> _Values:
-    """Converts a temperature from Fahrenheit to Kelvin.
+    """Converts Fahrenheit to kelvin.
 
     Args:
         temp_f (float | np.ndarray): Temperature in F.

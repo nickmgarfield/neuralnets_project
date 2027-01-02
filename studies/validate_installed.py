@@ -1,16 +1,19 @@
-"""Compares heat pumps measured in homes with the laboratory model, and derives the factors in installed.py.
+"""Compares heat pumps measured in homes with the laboratory model, and derives their field factors.
 
-Running `python -m studies.validate_installed` prints the results. It takes a few seconds.
+Running `python -m studies.validate_installed` prints the results, including the constants in
+birches/heat_pump/field_factors.py. It takes a few seconds.
 
-The field factor of a unit is the electricity that the laboratory model predicts, for the heat the unit delivered in
-each hour, over the electricity that the unit used. A factor of 0.8 means a COP 20% below the laboratory.
+The field factor of a unit is its COP in the home divided by the COP that the laboratory model predicts for the same
+hours. A factor of 0.8 means a COP 20% below the laboratory.
 """
+
+import dataclasses
 
 import numpy as np
 import pandas as pd
 
 from birches.common.units import BTU_PER_KWH
-from birches.heat_pump import HeatPump, HeatPumpSystemType, InstalledHeatPump, installed
+from birches.heat_pump import HeatPump, HeatPumpSystemType, compute_field_factor, field_factors
 from studies import load_table
 
 _WARM_RATING_TEMP_F = 47.0
@@ -116,6 +119,7 @@ def build_laboratory_models(units: pd.DataFrame, size_ratio: float = _ASSUMED_SI
             cops.append(rating["min_heat_cop_47f"])
         models[name] = HeatPump(
             max_heat_btu_per_h,
+            system_type=None,
             min_heat_fraction=min_heat_btu_per_h / max_heat_btu_per_h,
             shutoff_temp_f=_SHUTOFF_TEMP_F,
         ).calibrate_to_tests(
@@ -127,18 +131,21 @@ def build_laboratory_models(units: pd.DataFrame, size_ratio: float = _ASSUMED_SI
         )
     for name, unit in units.iterrows():
         if name not in models:
-            models[name] = HeatPump(size_ratio * unit["peak_heat_btu_per_h"], shutoff_temp_f=_SHUTOFF_TEMP_F)
+            models[name] = HeatPump(
+                size_ratio * unit["peak_heat_btu_per_h"], system_type=None, shutoff_temp_f=_SHUTOFF_TEMP_F
+            )
     return models
 
 
 def build_maine_model() -> HeatPump:
-    """Builds a heat pump with the average ratings of the Maine units.
+    """Builds the laboratory model of a heat pump with the average ratings of the Maine units.
 
     Returns:
         HeatPump: The heat pump.
     """
     return HeatPump(
         _MAINE_MAX_HEAT_BTU_PER_H[0],
+        system_type=None,
         min_heat_fraction=_MAINE_MIN_HEAT_BTU_PER_H[0] / _MAINE_MAX_HEAT_BTU_PER_H[0],
         shutoff_temp_f=_SHUTOFF_TEMP_F,
     ).calibrate_to_tests(
@@ -206,10 +213,10 @@ def summarize_units(hours: pd.DataFrame, units: pd.DataFrame) -> pd.DataFrame:
 
     Returns:
         pd.DataFrame: The units, with their seasonal COP in the field and laboratory, their field factor over the
-        season, and their factor corrected to the reference temperature as installed.py uses it.
+        season, and their factor corrected to the reference temperature as HeatPump uses it.
     """
     hours = hours.assign(
-        corrected_kwh=hours["laboratory_kwh"] / installed.compute_temperature_factor(hours["outdoor_temp_f"])
+        corrected_kwh=hours["laboratory_kwh"] / field_factors.compute_temperature_factor(hours["outdoor_temp_f"])
     )
     totals = hours.groupby("unit")[["heat_btu", "electricity_kwh", "laboratory_kwh", "corrected_kwh"]].sum()
     units = units.join(totals)
@@ -248,14 +255,14 @@ def evaluate_held_out(summary: pd.DataFrame) -> pd.DataFrame:
 
 
 def evaluate_maine() -> pd.DataFrame:
-    """Predicts the average performance of the Maine heat pumps, which no factor was fitted to.
+    """Predicts the average performance of the Maine heat pumps, which were not used in any fit.
 
     Returns:
         pd.DataFrame: The metered curve, with the COPs predicted by the laboratory model and as installed.
     """
     curve = load_maine_curve()
     laboratory = build_maine_model()
-    typical = InstalledHeatPump.from_system_type(laboratory, HeatPumpSystemType.DUCTLESS_SINGLE_ZONE)
+    typical = dataclasses.replace(laboratory, system_type=HeatPumpSystemType.DUCTLESS_SINGLE_ZONE)
     return curve.assign(
         laboratory_cop=laboratory.run_at_load(curve["heat_btu_per_h"], outdoor_temp_f=curve["outdoor_temp_f"]).cop,
         installed_cop=typical.run_at_load(curve["heat_btu_per_h"], outdoor_temp_f=curve["outdoor_temp_f"]).cop,
@@ -272,12 +279,12 @@ def estimate_example_season() -> pd.DataFrame:
     load_btu_per_h = _EXAMPLE_DESIGN_LOAD_BTU_PER_H * np.clip(
         (_EXAMPLE_BALANCE_TEMP_F - outdoor_temp_f) / (_EXAMPLE_BALANCE_TEMP_F - _COLD_RATING_TEMP_F), 0, None
     )
-    laboratory = HeatPump(_EXAMPLE_NOMINAL_HEAT_BTU_PER_H)
+    laboratory = HeatPump(_EXAMPLE_NOMINAL_HEAT_BTU_PER_H, system_type=None)
     cases = {("laboratory", ""): laboratory}
     for system_type in HeatPumpSystemType:
         for percentile in (25, 50, 75):
-            cases[system_type.value, percentile] = InstalledHeatPump.from_system_type(
-                laboratory, system_type, percentile
+            cases[system_type.value, percentile] = HeatPump(
+                _EXAMPLE_NOMINAL_HEAT_BTU_PER_H, system_type, field_factor=compute_field_factor(system_type, percentile)
             )
     rows = {}
     for name, heat_pump in cases.items():
@@ -293,7 +300,7 @@ def estimate_example_season() -> pd.DataFrame:
 
 
 def split_shortfall(summary: pd.DataFrame) -> pd.DataFrame:
-    """Splits the difference between laboratory and field COP of the NREL homes into steps.
+    """Breaks down the gap between laboratory and field COP in the NREL homes by cause.
 
     Args:
         summary (pd.DataFrame): Result of summarize_units.

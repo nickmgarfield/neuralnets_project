@@ -1,4 +1,4 @@
-"""Fits the wood stove model to laboratory tests and compares it with tests it has not seen.
+"""Fits the wood stove model to laboratory tests, and validates it on tests held out of the fit.
 
 Running `python -m studies.validate_stove` prints the constants in birches/stove.py and the accuracy of the model. It
 takes a few seconds. Errors are in percentage points of efficiency, unless stated otherwise.
@@ -61,7 +61,7 @@ def load_surface_tests() -> pd.DataFrame:
 
 
 def infer_conductance(tests: pd.DataFrame) -> np.ndarray:
-    """Infers the heat transfer from fire to room from measured flue temperatures.
+    """Computes the thermal conductance from fire to room from measured flue temperatures.
 
     Args:
         tests (pd.DataFrame): Laboratory tests.
@@ -101,7 +101,7 @@ def fit_stove(tests: pd.DataFrame) -> WoodStove:
         tests (pd.DataFrame): Tests of the stoves of one type.
 
     Returns:
-        WoodStove: The fitted stove.
+        WoodStove: The fitted stove, with laboratory performance.
     """
     burn_rate = tests["burn_rate_lb_per_h"].to_numpy()
     airflow = np.column_stack([np.ones_like(burn_rate), burn_rate])
@@ -111,10 +111,10 @@ def fit_stove(tests: pd.DataFrame) -> WoodStove:
     chemical_loss = usable["chemical_loss"].to_numpy()
     if tests["type"].iloc[0] in (StoveType.CATALYTIC, StoveType.OPEN_FIREPLACE):
         # Neither type shows a consistent trend with burn rate.
-        return WoodStove(leak, gas_per_lb, float(chemical_loss.mean()), 0.0)
+        return WoodStove(leak, gas_per_lb, float(chemical_loss.mean()), 0.0, field_factor=1)
     smolder = np.exp(-usable["burn_rate_lb_per_h"].to_numpy() / stove.SMOLDER_BURN_RATE_LB_PER_H)
     clean_loss, smolder_loss = optimize.nnls(np.column_stack([np.ones_like(smolder), smolder]), chemical_loss)[0]
-    return WoodStove(leak, gas_per_lb, clean_loss, smolder_loss)
+    return WoodStove(leak, gas_per_lb, clean_loss, smolder_loss, field_factor=1)
 
 
 def predict_efficiency(model_stove: WoodStove, tests: pd.DataFrame) -> np.ndarray:
@@ -150,7 +150,7 @@ def evaluate_efficiency(tests: pd.DataFrame) -> pd.DataFrame:
     results["predicted"] = np.nan
     results["left_out"] = np.nan
     for stove_type, rows in tests.groupby("type", sort=False):
-        results.loc[rows.index, "predicted"] = predict_efficiency(WoodStove.from_type(stove_type), rows)
+        results.loc[rows.index, "predicted"] = predict_efficiency(WoodStove.from_type(stove_type, field_factor=1), rows)
     pairs = (("noncatalytic_k", "noncatalytic_l"), ("noncatalytic_l", "noncatalytic_k"))
     for left_out, training in pairs:
         rows = tests[tests["stove"] == left_out]
@@ -172,7 +172,7 @@ def evaluate_surface_tests(tests: pd.DataFrame) -> pd.DataFrame:
         predicted heat.
     """
     results = tests.copy()
-    noncatalytic = WoodStove.from_type(StoveType.NONCATALYTIC)
+    noncatalytic = WoodStove.from_type(StoveType.NONCATALYTIC, field_factor=1)
     points = [
         noncatalytic.run_at_burn_rate(row.burn_rate_lb_per_h, wood_moisture=row.moisture, room_temp_f=row.room_f)
         for row in tests.itertuples()
@@ -210,7 +210,7 @@ def load_certification_temps() -> pd.DataFrame:
 
 
 def create_certified_stove(runs: pd.DataFrame) -> WoodStove:
-    """Creates the certified stove from its airflow and combustion efficiency.
+    """Creates the certified stove from its airflow and combustion efficiency, with laboratory performance.
 
     Args:
         runs (pd.DataFrame): Runs of the certification report.
@@ -219,7 +219,7 @@ def create_certified_stove(runs: pd.DataFrame) -> WoodStove:
         WoodStove: The stove.
     """
     return WoodStove.from_certification(
-        runs["burn_rate_lb_per_h"], runs["air_fuel_ratio"], runs["combustion_efficiency_pct"] / 100
+        runs["burn_rate_lb_per_h"], runs["air_fuel_ratio"], runs["combustion_efficiency_pct"] / 100, field_factor=1
     )
 
 
@@ -235,7 +235,7 @@ def evaluate_certification(runs: pd.DataFrame) -> pd.DataFrame:
     """
     results = runs[["burn_rate_lb_per_h", "efficiency_pct"]].copy()
     results["report"] = 100 * predict_efficiency(create_certified_stove(runs), runs)
-    results["type"] = 100 * predict_efficiency(WoodStove.from_type(StoveType.NONCATALYTIC), runs)
+    results["type"] = 100 * predict_efficiency(WoodStove.from_type(StoveType.NONCATALYTIC, field_factor=1), runs)
     return results
 
 
@@ -274,7 +274,7 @@ def evaluate_homes(wood_moisture: float = 0.18) -> pd.DataFrame:
         * sum(
             share
             * float(
-                WoodStove.from_type(kind)
+                WoodStove.from_type(kind, field_factor=1)
                 .run_at_burn_rate(row.burn_rate_lb_per_h, wood_moisture=wood_moisture)
                 .efficiency
             )
@@ -316,7 +316,7 @@ def main() -> None:
 
     print("\nConstants by type")
     for stove_type, rows in training.groupby("type", sort=False):
-        values = ", ".join(f"{value:.3f}" for value in dataclasses.astuple(fit_stove(rows)))
+        values = ", ".join(f"{value:.3f}" for value in dataclasses.astuple(fit_stove(rows))[:4])
         print(f"  {stove_type.value:16s} {values}")
 
     results = evaluate_efficiency(tests)
@@ -347,9 +347,12 @@ def main() -> None:
 
     print("\nEfficiency by type and burn rate")
     burn_rates = np.array([1.5, 2.0, 3.0, 4.0, 6.0, 9.0])
-    by_type = {kind.value: WoodStove.from_type(kind).run_at_burn_rate(burn_rates).efficiency for kind in StoveType}
+    by_type = {
+        kind.value: WoodStove.from_type(kind, field_factor=1).run_at_burn_rate(burn_rates).efficiency
+        for kind in StoveType
+    }
     print(pd.DataFrame(by_type, index=burn_rates).round(3))
-    noncatalytic = WoodStove.from_type(StoveType.NONCATALYTIC)
+    noncatalytic = WoodStove.from_type(StoveType.NONCATALYTIC, field_factor=1)
     by_moisture = {
         share: float(noncatalytic.run_at_burn_rate(3.0, wood_moisture=share).efficiency)
         for share in (0.15, 0.2, 0.3, 0.4)
@@ -358,7 +361,7 @@ def main() -> None:
 
     runs = load_certification_tests()
     print("\nCertified stove, efficiency in percent")
-    print("  " + ", ".join(f"{value:.3f}" for value in dataclasses.astuple(create_certified_stove(runs))))
+    print("  " + ", ".join(f"{value:.3f}" for value in dataclasses.astuple(create_certified_stove(runs))[:4]))
     print(evaluate_certification(runs).round(1))
     certified = create_certified_stove(runs).run_at_burn_rate(burn_rates)
     print("By burn rate:", dict(zip(burn_rates.tolist(), certified.efficiency.round(3).tolist(), strict=True)))
